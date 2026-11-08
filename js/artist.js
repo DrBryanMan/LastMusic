@@ -4,6 +4,7 @@ import {
 } from "./utils.js";
 import { config, lfm } from "./lastfm.js";
 import { playList } from "./player.js";
+import { openAddToPlaylistModal, createAddPlBtn } from "./playlists.js";
 
 const stripBio = (html = "") => {
   const clean = html.replace(/<a\b[^>]*>.*?<\/a>/gi, "").replace(/<[^>]+>/g, "").trim();
@@ -153,6 +154,8 @@ export const mountArtistView = (container, artistName) => {
           .catch(() => {});
       }
 
+      const addPlBtn = createAddPlBtn(t);
+
       return h("li", {
         class: "row", tabindex: 0, role: "button",
         "data-key": key(t.artist, t.title),
@@ -165,6 +168,7 @@ export const mountArtistView = (container, artistName) => {
           h("span", {}, t.artist),
         ),
         tagEl,
+        addPlBtn,
         h("i", { class: "bar", style: `--w:${(fraction * 100).toFixed(1)}%` }),
       );
     }));

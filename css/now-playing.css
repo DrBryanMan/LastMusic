@@ -121,6 +121,27 @@
 }
 .now-love-btn svg.i { width: 18px; height: 18px; fill: currentColor; }
 
+.now-playlist-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--stroke);
+  background: var(--subtle);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: transform 0.15s, color 0.15s, background 0.15s, border-color 0.15s;
+  flex: none;
+}
+.now-playlist-btn:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border-color: var(--accent);
+  transform: scale(1.1);
+}
+.now-playlist-btn svg.i { width: 18px; height: 18px; fill: currentColor; }
+
 /* ── Mobile Responsive Adjustments ─────────────────────────────────── */
 @media (max-width: 640px) {
   .now {
@@ -185,7 +206,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .now-love-btn {
+  .now-love-btn,
+  .now-playlist-btn {
     width: 44px;
     height: 44px;
     flex: none;

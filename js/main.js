@@ -9,8 +9,55 @@ import {
 } from "./lastfm.js";
 import { initPlayer, playList, appendToQueue, activeKey, currentTrack, togglePlay, isPlaying } from "./player.js";
 import { mountLovedView } from "./loved.js";
+import { mountPlaylistsView, openAddToPlaylistModal, getPlaylists, savePlaylists, createAddPlBtn } from "./playlists.js";
+import {
+  getSpotifyConfig,
+  saveSpotifyConfig,
+  getRedirectUri,
+  startSpotifyAuth,
+  handleSpotifyCallback,
+  disconnectSpotify,
+} from "./spotify.js";
 import { mountLibraryView } from "./library.js";
 import { mountArtistView } from "./artist.js";
+
+// ── Localhost -> 127.0.0.1 Auto-migration (Spotify OAuth compatibility) ──
+if (location.hostname === "localhost") {
+  const payload = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith("scrobble-deck:")) {
+      payload[k] = localStorage.getItem(k);
+    }
+  }
+  const target = new URL(location.href);
+  target.hostname = "127.0.0.1";
+  if (Object.keys(payload).length > 0) {
+    const rawData = encodeURIComponent(JSON.stringify(payload));
+    const nextHash = encodeURIComponent(location.hash || "");
+    target.hash = `_migrate=${rawData}&next=${nextHash}`;
+  }
+  location.replace(target.toString());
+} else if (location.hash.includes("_migrate=")) {
+  try {
+    const hashStr = location.hash.replace(/^#/, "");
+    const params = new URLSearchParams(hashStr);
+    const raw = params.get("_migrate");
+    if (raw) {
+      const payload = JSON.parse(decodeURIComponent(raw));
+      for (const [k, v] of Object.entries(payload)) {
+        if (k.startsWith("scrobble-deck:") && !localStorage.getItem(k)) {
+          localStorage.setItem(k, v);
+        }
+      }
+    }
+    const next = params.get("next");
+    const restoredHash = next ? decodeURIComponent(next) : "";
+    window.history.replaceState(null, document.title, location.pathname + location.search + restoredHash);
+  } catch (e) {
+    console.warn("Migration from localhost error:", e);
+  }
+}
 
 const POLL_MS = 15_000;
 const STATS_POLL_MS = 30_000;
@@ -113,6 +160,8 @@ const trackRow = (t, list, index, tag, fraction) => {
     onclick: (e) => e.stopPropagation(),
   }, t.artist);
 
+  const addPlBtn = createAddPlBtn(t);
+
   return h("li", {
     class: "row", tabindex: 0, role: "button", "data-key": key(t.artist, t.title),
     onclick: play,
@@ -124,6 +173,7 @@ const trackRow = (t, list, index, tag, fraction) => {
       artistLink && h("span", {}, artistLink),
     ),
     tag && h("span", { class: "tag" }, tag),
+    addPlBtn,
     fraction != null && h("i", { class: "bar", style: `--w:${(fraction * 100).toFixed(1)}%` }),
   );
 };
@@ -237,9 +287,12 @@ const renderNow = async (t) => {
     },
   }, h("svg", { class: "i" }, h("use", { href: "#i-heart" })));
 
+  const addPlBtn = createAddPlBtn(t, "now-playlist-btn");
+
   const rightStats = h("div", { class: "now-right-stats" },
     trackStatCard,
     artistStatCard,
+    addPlBtn,
     loveBtn,
   );
 
@@ -574,23 +627,77 @@ const dialog = $("#settings");
 const form = $("#settings-form");
 const formValues = () => Object.fromEntries(new FormData(form));
 
+const renderSpotifyState = () => {
+  const spCfg = getSpotifyConfig();
+  const stateEl = $("#spotify-auth-state");
+  const connectBtn = $("#spotify-connect-btn");
+  const disconnectBtn = $("#spotify-disconnect-btn");
+  const clientIdInput = $("#spotify-client-id");
+  const redirectUriDisplay = $("#spotify-redirect-uri-display");
+
+  if (clientIdInput) clientIdInput.value = spCfg.clientId || "";
+  if (redirectUriDisplay) redirectUriDisplay.textContent = getRedirectUri();
+
+  if (spCfg.connected && spCfg.user) {
+    if (stateEl) stateEl.textContent = `Підключено: ${spCfg.user.name || spCfg.user.id}`;
+    if (connectBtn) connectBtn.hidden = true;
+    if (disconnectBtn) disconnectBtn.hidden = false;
+  } else {
+    if (stateEl) stateEl.textContent = "Spotify не підключено";
+    if (connectBtn) connectBtn.hidden = false;
+    if (disconnectBtn) disconnectBtn.hidden = true;
+  }
+};
+
 const openSettings = () => {
   for (const name of ["user", "lfmKey"]) form.elements[name].value = config[name] ?? "";
   form.elements.lfmSecret.value = "";
   form.elements.lfmSecret.placeholder = config.hasSecret ? "Збережено у localStorage — залиш порожнім" : "";
   $("#auth-finish").hidden = !sessionStorage.getItem("scrobble-deck:pendingToken");
   renderScrobbleState();
+  renderSpotifyState();
   dialog.showModal();
 };
 
 form.addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "save") return;
+  const vals = formValues();
+  if (vals.spotifyClientId !== undefined) {
+    saveSpotifyConfig({ clientId: vals.spotifyClientId.trim() });
+  }
   try {
-    await saveConfig(formValues());
+    await saveConfig(vals);
   } catch (err) {
     return toast(err.message);
   }
   start();
+});
+
+$("#spotify-copy-uri")?.addEventListener("click", () => {
+  navigator.clipboard.writeText(getRedirectUri())
+    .then(() => toast("Redirect URI скопійовано в буфер! 📋"))
+    .catch(() => toast(getRedirectUri()));
+});
+
+$("#spotify-connect-btn")?.addEventListener("click", async () => {
+  const input = $("#spotify-client-id");
+  const clientId = input?.value?.trim();
+  if (!clientId) {
+    input?.focus();
+    return toast("Введіть Spotify Client ID");
+  }
+  saveSpotifyConfig({ clientId });
+  try {
+    toast("Перенаправлення на сторінку Spotify…");
+    await startSpotifyAuth();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("#spotify-disconnect-btn")?.addEventListener("click", () => {
+  disconnectSpotify();
+  renderSpotifyState();
 });
 
 $("#auth-start").addEventListener("click", async () => {
@@ -624,14 +731,15 @@ $("#export-config")?.addEventListener("click", () => {
     lfmKey: config.lfmKey,
     lfmSecret: config.lfmSecret,
     sk: config.sk,
+    playlists: getPlaylists(),
   };
   const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `scrobble-deck-config-${config.user || "backup"}.json`;
+  a.download = `lastmusic-config-${config.user || "backup"}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
-  toast("Конфігурацію експортовано у файл");
+  toast("Конфігурацію та плейлисти експортовано у файл");
 });
 
 const importFile = $("#import-file");
@@ -643,8 +751,16 @@ importFile?.addEventListener("change", async (e) => {
     const text = await file.text();
     const data = JSON.parse(text);
     await saveConfig(data);
+    if (Array.isArray(data.playlists) && data.playlists.length > 0) {
+      const existing = getPlaylists();
+      const existingIds = new Set(existing.map((p) => p.id));
+      for (const pl of data.playlists) {
+        if (!existingIds.has(pl.id)) existing.push(pl);
+      }
+      savePlaylists(existing);
+    }
     openSettings();
-    toast("Конфігурацію успішно імпортовано! ✅");
+    toast("Конфігурацію та плейлисти успішно імпортовано! ✅");
     start();
   } catch (err) {
     toast(`Помилка імпорту: ${err.message}`);
@@ -689,6 +805,8 @@ const handleRoute = () => {
       link.classList.toggle("active", route === "home");
     } else if (path.startsWith("/loved")) {
       link.classList.toggle("active", route === "loved");
+    } else if (path.startsWith("/playlists")) {
+      link.classList.toggle("active", route === "playlists");
     } else if (path.startsWith("/library")) {
       link.classList.toggle("active", route === "library");
     } else {
@@ -705,7 +823,7 @@ const handleRoute = () => {
     viewHome.hidden = false;
     viewSub.hidden = true;
     if (miniBar) miniBar.hidden = true;
-    document.title = "Scrobble Deck";
+    document.title = "LastMusic";
     updateNowCoverIcon();
   } else {
     viewHome.hidden = true;
@@ -717,21 +835,32 @@ const handleRoute = () => {
     }
 
     if (path.startsWith("/loved")) {
-      document.title = "Улюблені — Scrobble Deck";
+      document.title = "Улюблені — LastMusic";
       mountLovedView(subContent);
+    } else if (path.startsWith("/playlists")) {
+      document.title = "Плейлисти — LastMusic";
+      const plId = qParams.get("id");
+      mountPlaylistsView(subContent, plId);
     } else if (path.startsWith("/library")) {
-      document.title = "Бібліотека — Scrobble Deck";
+      document.title = "Бібліотека — LastMusic";
       const initialTab = qParams.get("tab") || "recent";
       mountLibraryView(subContent, initialTab);
     } else if (path.startsWith("/artist")) {
       const artistName = qParams.get("name") || "";
-      document.title = `${artistName || "Виконавець"} — Scrobble Deck`;
+      document.title = `${artistName || "Виконавець"} — LastMusic`;
       mountArtistView(subContent, artistName);
     }
   }
 };
 
 window.addEventListener("hashchange", handleRoute);
+
+// Mini-player add to playlist button
+$("#mini-add-pl")?.addEventListener("click", () => {
+  const cur = currentTrack();
+  if (cur) openAddToPlaylistModal(cur);
+  else toast("Зараз нічого не грає");
+});
 
 // Mini-player click to return home or scroll to big player
 $("#mini-go-home")?.addEventListener("click", () => {
@@ -782,6 +911,28 @@ initPlayer({
 try {
   await loadConfig();
 } catch {}
+
+// Check for Spotify OAuth callback in URL
+const urlQuery = new URLSearchParams(location.search);
+const spotifyCode = urlQuery.get("code");
+const spotifyError = urlQuery.get("error");
+
+if (spotifyError) {
+  const cleanUrl = `${location.origin}${location.pathname}${location.hash}`;
+  window.history.replaceState({}, document.title, cleanUrl);
+  toast(`Spotify: помилка авторизації (${spotifyError})`);
+} else if (spotifyCode && !urlQuery.get("token")) {
+  const cleanUrl = `${location.origin}${location.pathname}${location.hash}`;
+  window.history.replaceState({}, document.title, cleanUrl);
+  try {
+    const spCfg = await handleSpotifyCallback(spotifyCode);
+    toast(`Spotify успішно підключено як ${spCfg.user?.name || "користувач"}! 🟢`);
+    renderSpotifyState();
+  } catch (err) {
+    toast(`Помилка підключення Spotify: ${err.message}`);
+    console.error("Spotify auth error:", err);
+  }
+}
 
 start();
 handleRoute();

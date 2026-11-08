@@ -48,6 +48,31 @@
 .row .meta span { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .tag { font-size: 12px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .row .bar { position: absolute; left: 10px; bottom: 0; height: 2px; width: var(--w); max-width: calc(100% - 20px); border-radius: 1px; background: var(--accent); opacity: .7; }
+.row .btn.icon {
+  width: 28px;
+  height: 28px;
+  opacity: 0.55;
+  transition: opacity 0.15s, color 0.15s, transform 0.15s;
+  flex: none;
+}
+.row:hover .btn.icon,
+.row:focus-within .btn.icon {
+  opacity: 1;
+}
+.row .btn.icon:hover {
+  opacity: 1;
+  color: var(--accent);
+  transform: scale(1.1);
+}
+.row .btn-love.loved {
+  color: #f43f5e !important;
+  opacity: 1 !important;
+}
+@media (hover: none) {
+  .row .btn.icon {
+    opacity: 0.85;
+  }
+}
 
 /* ── Grid (artists/albums in top tab & library) ────────────────────── */
 .grid-top {

@@ -4,6 +4,7 @@ import {
 } from "./utils.js";
 import { config, lfm, lfmSearch, loveTrack, unloveTrack, normalize, TOP } from "./lastfm.js";
 import { playList } from "./player.js";
+import { openAddToPlaylistModal, createAddPlBtn } from "./playlists.js";
 
 const PAGE_SIZE = 48;
 
@@ -165,6 +166,8 @@ export const mountLibraryView = (container, initialTab = "recent") => {
           const thumbEl = trackCoverEl(t, "thumb", lfm);
           const loved = isTrackLoved(t.artist, t.title);
 
+          const addPlBtn = createAddPlBtn(t);
+
           const loveBtn = h("button", {
             class: "btn icon btn-love" + (loved ? " loved" : ""),
             title: loved ? "В улюблених (натисни щоб прибрати)" : "Додати в улюблені",
@@ -188,6 +191,7 @@ export const mountLibraryView = (container, initialTab = "recent") => {
             ),
             t.ts ? h("span", { class: "tag" }, ago(t.ts)) : (t.plays ? h("span", { class: "tag" }, `${fmt.format(t.plays)} скроблів`) : null),
             t.plays && max ? h("i", { class: "bar", style: `--w:${((t.plays / max) * 100).toFixed(1)}%` }) : null,
+            addPlBtn,
             loveBtn,
             h("button", {
               class: "btn icon", "aria-label": "Грати",
@@ -203,6 +207,8 @@ export const mountLibraryView = (container, initialTab = "recent") => {
           const play = () => playList(items, i);
           const thumbEl = trackCoverEl(t, "grid-track-thumb", lfm);
           const loved = isTrackLoved(t.artist, t.title);
+
+          const addPlBtn = createAddPlBtn(t, "btn icon sm btn-add-pl");
 
           const loveBtn = h("button", {
             class: "btn icon sm btn-love" + (loved ? " loved" : ""),
@@ -230,7 +236,7 @@ export const mountLibraryView = (container, initialTab = "recent") => {
             ),
             h("div", { class: "grid-track-bottom" },
               t.ts ? h("span", { class: "tag" }, ago(t.ts)) : (t.plays ? h("span", { class: "tag" }, `${fmt.format(t.plays)}`) : h("span", {})),
-              loveBtn,
+              h("div", { style: "display:flex;gap:4px;align-items:center;" }, addPlBtn, loveBtn),
             ),
           );
         }));

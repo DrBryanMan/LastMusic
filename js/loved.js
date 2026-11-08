@@ -4,6 +4,7 @@ import {
 } from "./utils.js";
 import { config, lfm, unloveTrack } from "./lastfm.js";
 import { playList, activeKey } from "./player.js";
+import { openAddToPlaylistModal, createAddPlBtn } from "./playlists.js";
 
 const PAGE_LIMIT = 48;
 let page = 1;
@@ -100,6 +101,8 @@ export const mountLovedView = (container) => {
         const play = () => playList(tracks, i);
         const thumbEl = trackCoverEl(t, "thumb", lfm);
 
+        const addPlBtn = createAddPlBtn(t);
+
         const unloveBtn = h("button", {
           class: "btn icon",
           title: "Видалити з улюблених",
@@ -125,6 +128,7 @@ export const mountLovedView = (container) => {
             }, t.artist)),
           ),
           t.ts && h("span", { class: "tag" }, ago(t.ts)),
+          addPlBtn,
           unloveBtn,
           h("button", {
             class: "btn icon", "aria-label": "Грати",
@@ -139,6 +143,8 @@ export const mountLovedView = (container) => {
       grid.append(...tracks.map((t, i) => {
         const play = () => playList(tracks, i);
         const thumbEl = trackCoverEl(t, "grid-track-thumb", lfm);
+
+        const addPlBtn = createAddPlBtn(t, "btn icon sm btn-add-pl");
 
         const unloveBtn = h("button", {
           class: "btn icon sm",
@@ -169,7 +175,7 @@ export const mountLovedView = (container) => {
           ),
           h("div", { class: "grid-track-bottom" },
             t.ts ? h("span", { class: "tag" }, ago(t.ts)) : h("span", {}),
-            unloveBtn,
+            h("div", { style: "display:flex;gap:4px;align-items:center;" }, addPlBtn, unloveBtn),
           ),
         );
       }));
