@@ -7,7 +7,7 @@ import {
   config, loadConfig, saveConfig, startAuth, finishAuth, lfm, normalize, TOP,
   loveTrack, unloveTrack,
 } from "./lastfm.js";
-import { initPlayer, playList, appendToQueue, activeKey, currentTrack, togglePlay, isPlaying } from "./player.js";
+import { initPlayer, playList, appendToQueue, activeKey, currentTrack, togglePlay, isPlaying, getQueueGen } from "./player.js";
 import { mountLovedView } from "./loved.js";
 import { mountPlaylistsView, openAddToPlaylistModal, getPlaylists, savePlaylists, createAddPlBtn } from "./playlists.js";
 import {
@@ -150,8 +150,8 @@ const updateMiniPlayerBar = () => {
 };
 
 // ── Track row ────────────────────────────────────────────────────────
-const trackRow = (t, list, index, tag, fraction) => {
-  const play = () => playList(list, index);
+const trackRow = (t, list, index, tag, fraction, queueMeta = null) => {
+  const play = () => playList(list, index, queueMeta);
   const thumbEl = trackCoverEl(t, "thumb", lfm);
 
   const artistLink = t.title && h("a", {
@@ -522,41 +522,276 @@ const loadTop = async () => {
   }
 };
 
-const loadRecs = async () => {
+let recsLoadId = 0;
+
+const loadRecs = async ({ excludePrev = false } = {}) => {
+  const myId = ++recsLoadId;
+  const prevKeys = excludePrev ? new Set(recs.map((t) => key(t.artist, t.title))) : new Set();
   fillList("#recs", [], "Шукаємо схожі треки…");
   try {
-    const data = await lfm("user.getTopTracks", { period: "3month", limit: 40 });
-    const topTracks = asArray(data.toptracks.track).map(normalize.track);
+    const periods = excludePrev ? ["3month", "1month", "6month", "overall"] : ["3month"];
+    const period = periods[Math.floor(Math.random() * periods.length)];
+    const data = await lfm("user.getTopTracks", { period, limit: 60 });
+    if (myId !== recsLoadId) return false;
+
+    let topTracks = asArray(data.toptracks?.track).map(normalize.track);
+    if (!topTracks.length && period !== "overall") {
+      const fallback = await lfm("user.getTopTracks", { period: "overall", limit: 60 });
+      if (myId !== recsLoadId) return false;
+      topTracks = asArray(fallback.toptracks?.track).map(normalize.track);
+    }
     const known = new Set(topTracks.map((t) => key(t.artist, t.title)));
 
     const settled = await Promise.allSettled(
-      shuffle(topTracks).slice(0, 6).map((s) =>
-        lfm("track.getSimilar", { artist: s.artist, track: s.title, limit: 10, autocorrect: 1 })),
+      shuffle(topTracks).slice(0, 8).map((s) =>
+        lfm("track.getSimilar", { artist: s.artist, track: s.title, limit: 15, autocorrect: 1 })),
     );
+    if (myId !== recsLoadId) return false;
 
-    const found = new Map();
+    const foundFresh = new Map();
+    const foundRepeat = new Map();
     for (const result of settled) {
       if (result.status !== "fulfilled") continue;
       for (const t of asArray(result.value.similartracks?.track)) {
-        const k = key(t.artist.name, t.name);
-        if (known.has(k) || found.has(k)) continue;
-        found.set(k, { artist: t.artist.name, title: t.name, img: cover(t.image), match: Number(t.match) });
+        const artist = t.artist?.name || (typeof t.artist === "string" ? t.artist : "");
+        if (!artist || !t.name) continue;
+        const k = key(artist, t.name);
+        if (known.has(k)) continue;
+        const item = { artist, title: t.name, img: cover(t.image), match: Number(t.match || 0) };
+        if (prevKeys.has(k)) {
+          if (!foundRepeat.has(k)) foundRepeat.set(k, item);
+        } else if (!foundFresh.has(k)) {
+          foundFresh.set(k, item);
+        }
       }
     }
 
-    recs = [...found.values()].sort((a, b) => b.match - a.match).slice(0, 30);
+    const freshSorted = [...foundFresh.values()].sort((a, b) => b.match - a.match);
+    const repeatSorted = [...foundRepeat.values()].sort((a, b) => b.match - a.match);
+    recs = [...freshSorted, ...repeatSorted].slice(0, 30);
+
     fillList("#recs",
-      recs.map((t, i) => trackRow(t, recs, i, `${Math.round(t.match * 100)}%`)),
+      recs.map((t, i) => trackRow(t, recs, i, `${Math.round(t.match * 100)}%`, null, { type: "recs-tab" })),
       "Не вдалося знайти схожі треки");
     markActive();
+    return recs.length > 0;
   } catch (err) {
+    if (myId !== recsLoadId) return false;
     fillList("#recs", [], err.message);
+    return false;
   }
 };
 
 // ── Infinite stream ───────────────────────────────────────────────────
-let streamMode = null;
-let streamTracks = [];
+const RADIO_POOL_TTL = 10 * 60 * 1000;
+const RADIO_HISTORY_LIMIT = 250;
+let stationProxyAvailable = !(
+  /\.github\.io$/i.test(location.hostname) || location.protocol === "file:"
+);
+let radioPoolCache = { user: "", ts: 0, data: null };
+const recsRadioHistory = new Set();
+let streamReqId = 0;
+
+const rememberRadioTracks = (tracks) => {
+  for (const t of tracks) {
+    const k = key(t.artist, t.title);
+    if (recsRadioHistory.has(k)) recsRadioHistory.delete(k);
+    recsRadioHistory.add(k);
+  }
+  while (recsRadioHistory.size > RADIO_HISTORY_LIMIT) {
+    const oldest = recsRadioHistory.values().next().value;
+    recsRadioHistory.delete(oldest);
+  }
+};
+
+const fetchLastfmStation = async (station) => {
+  if (!stationProxyAvailable || !config.user) return [];
+  try {
+    const url = new URL("/api/lfm/station", location.origin);
+    url.search = new URLSearchParams({ user: config.user, station });
+    const res = await fetch(url);
+    const contentType = res.headers.get("content-type") || "";
+    if (res.status === 404 || !contentType.includes("application/json")) {
+      stationProxyAvailable = false;
+      return [];
+    }
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data?.tracks)) return [];
+    return data.tracks
+      .filter((t) => t?.artist && t?.title)
+      .map((t) => ({ artist: t.artist, title: t.title, img: null, duration: t.duration || 0 }));
+  } catch {
+    return [];
+  }
+};
+
+const getRadioSeedPool = async () => {
+  const userKey = (config.user || "").toLowerCase();
+  if (
+    radioPoolCache.data &&
+    radioPoolCache.user === userKey &&
+    Date.now() - radioPoolCache.ts < RADIO_POOL_TTL
+  ) {
+    return radioPoolCache.data;
+  }
+  if (radioPoolCache.user !== userKey) {
+    recsRadioHistory.clear();
+  }
+
+  const [overallRes, monthRes, artistsRes, monthArtistsRes, lovedRes, recentRes] = await Promise.allSettled([
+    lfm("user.getTopTracks", { period: "overall", limit: 150 }),
+    lfm("user.getTopTracks", { period: "1month", limit: 50 }),
+    lfm("user.getTopArtists", { period: "overall", limit: 80 }),
+    lfm("user.getTopArtists", { period: "1month", limit: 40 }),
+    lfm("user.getLovedTracks", { limit: 60 }),
+    lfm("user.getRecentTracks", { limit: 30 }),
+  ]);
+
+  const firstErr = [overallRes, monthRes, artistsRes, monthArtistsRes, recentRes].find(
+    (r) => r.status === "rejected",
+  )?.reason;
+  const safe = (r, extract) => (r.status === "fulfilled" ? asArray(extract(r.value)) : []);
+
+  const overallTracks = safe(overallRes, (d) => d.toptracks?.track).map(normalize.track);
+  const monthTracks = safe(monthRes, (d) => d.toptracks?.track).map(normalize.track);
+  const lovedTracks = safe(lovedRes, (d) => d.lovedtracks?.track)
+    .map((t) => ({ artist: t.artist?.name || t.artist?.["#text"] || "", title: t.name, img: cover(t.image) }))
+    .filter((t) => t.artist && t.title);
+  const recentTracks = safe(recentRes, (d) => d.recenttracks?.track)
+    .map(normalize.recent)
+    .filter((t) => t.artist && t.title);
+
+  const trackMap = new Map();
+  for (const t of [...overallTracks, ...monthTracks, ...lovedTracks, ...recentTracks]) {
+    if (!t.artist || !t.title) continue;
+    const k = key(t.artist, t.title);
+    if (!trackMap.has(k)) trackMap.set(k, t);
+  }
+
+  const overallArtists = safe(artistsRes, (d) => d.topartists?.artist).map(normalize.artist);
+  const monthArtists = safe(monthArtistsRes, (d) => d.topartists?.artist).map(normalize.artist);
+  const artistMap = new Map();
+  for (const a of [...overallArtists, ...monthArtists]) {
+    if (!a.artist) continue;
+    const ak = a.artist.toLowerCase();
+    if (!artistMap.has(ak)) artistMap.set(ak, a.artist);
+  }
+  if (artistMap.size < 10) {
+    for (const t of trackMap.values()) {
+      const ak = t.artist.toLowerCase();
+      if (!artistMap.has(ak)) artistMap.set(ak, t.artist);
+    }
+  }
+
+  if (!trackMap.size && !artistMap.size && firstErr) throw firstErr;
+
+  const data = {
+    allUserTracks: [...trackMap.values()],
+    knownTrackKeys: new Set(trackMap.keys()),
+    allUserArtists: [...artistMap.values()],
+    topArtistKeys: new Set([...artistMap.keys()].slice(0, 40)),
+  };
+  radioPoolCache = { user: userKey, ts: Date.now(), data };
+  return data;
+};
+
+const fetchRandomRecommendedTracksViaApi = async (excludeKeys = new Set(), targetCount = 25) => {
+  const pool = await getRadioSeedPool();
+  if (!pool.allUserTracks.length && !pool.allUserArtists.length) return [];
+
+  const trackSeeds = shuffle(pool.allUserTracks).slice(0, 4);
+  const artistSeeds = shuffle(pool.allUserArtists).slice(0, 3);
+
+  const [simTracksRes, simArtistsRes] = await Promise.all([
+    Promise.allSettled(
+      trackSeeds.map((s) =>
+        lfm("track.getSimilar", { artist: s.artist, track: s.title, limit: 25, autocorrect: 1 })),
+    ),
+    Promise.allSettled(
+      artistSeeds.map((artist) =>
+        lfm("artist.getSimilar", { artist, limit: 20, autocorrect: 1 })),
+    ),
+  ]);
+
+  const candidates = [];
+  for (const r of simTracksRes) {
+    if (r.status !== "fulfilled") continue;
+    for (const t of asArray(r.value.similartracks?.track)) {
+      const artist = t.artist?.name || (typeof t.artist === "string" ? t.artist : "");
+      if (artist && t.name) {
+        candidates.push({ artist, title: t.name, img: cover(t.image) });
+      }
+    }
+  }
+
+  const discoveredArtists = [];
+  const fallbackArtists = [];
+  const seenArtists = new Set();
+  for (const r of simArtistsRes) {
+    if (r.status !== "fulfilled") continue;
+    for (const a of asArray(r.value.similarartists?.artist)) {
+      const name = a?.name?.trim();
+      if (!name) continue;
+      const ak = name.toLowerCase();
+      if (seenArtists.has(ak)) continue;
+      seenArtists.add(ak);
+      if (pool.topArtistKeys.has(ak)) fallbackArtists.push(name);
+      else discoveredArtists.push(name);
+    }
+  }
+
+  const chosenArtists = shuffle(discoveredArtists).slice(0, 4);
+  if (chosenArtists.length < 4) {
+    chosenArtists.push(...shuffle(fallbackArtists).slice(0, 4 - chosenArtists.length));
+  }
+
+  if (chosenArtists.length) {
+    const artistTracksRes = await Promise.allSettled(
+      chosenArtists.map((artist) =>
+        lfm("artist.getTopTracks", { artist, limit: 25, autocorrect: 1 })),
+    );
+    for (let i = 0; i < artistTracksRes.length; i++) {
+      const r = artistTracksRes[i];
+      if (r.status !== "fulfilled") continue;
+      const fallbackArtist = chosenArtists[i];
+      const tracks = shuffle(asArray(r.value.toptracks?.track)).slice(0, 8);
+      for (const t of tracks) {
+        const artist = t.artist?.name || fallbackArtist;
+        if (artist && t.name) {
+          candidates.push({ artist, title: t.name, img: cover(t.image) });
+        }
+      }
+    }
+  }
+
+  const picked = [];
+  const pickedKeys = new Set();
+  const artistCounts = new Map();
+
+  const tryPick = (allowKnown, allowExcluded, maxPerArtist) => {
+    for (const t of shuffle(candidates)) {
+      if (picked.length >= targetCount) break;
+      const k = key(t.artist, t.title);
+      if (pickedKeys.has(k)) continue;
+      if (!allowExcluded && excludeKeys.has(k)) continue;
+      if (!allowKnown && pool.knownTrackKeys.has(k)) continue;
+      const ak = t.artist.toLowerCase();
+      const count = artistCounts.get(ak) || 0;
+      if (count >= maxPerArtist) continue;
+      picked.push(t);
+      pickedKeys.add(k);
+      artistCounts.set(ak, count + 1);
+    }
+  };
+
+  tryPick(false, false, 2);
+  if (picked.length < 12) tryPick(false, false, 4);
+  if (picked.length < 10) tryPick(true, false, 4);
+  if (picked.length < 6) tryPick(true, true, 5);
+
+  return shuffle(picked);
+};
 
 const STREAM_SOURCES = {
   library: async () => {
@@ -591,30 +826,88 @@ const STREAM_SOURCES = {
     return shuffle([...topItems, ...lovedItems, ...extra]);
   },
   recs: async () => {
-    if (!recs.length) await loadRecs();
-    return shuffle([...recs]);
+    const stationTracks = await fetchLastfmStation("recommended");
+    const unseenStation = shuffle(stationTracks).filter(
+      (t) => !recsRadioHistory.has(key(t.artist, t.title)),
+    );
+
+    let batch = unseenStation.slice(0, 25);
+    if (batch.length < 8) {
+      const exclude = new Set(recsRadioHistory);
+      for (const t of batch) exclude.add(key(t.artist, t.title));
+      try {
+        const apiTracks = await fetchRandomRecommendedTracksViaApi(exclude, 25 - batch.length);
+        for (const t of apiTracks) {
+          const k = key(t.artist, t.title);
+          if (!exclude.has(k)) {
+            batch.push(t);
+            exclude.add(k);
+          }
+        }
+      } catch (err) {
+        if (!batch.length && !stationTracks.length) throw err;
+      }
+      if (!batch.length && stationTracks.length) {
+        batch = shuffle(stationTracks).slice(0, 25);
+      }
+    }
+
+    batch = shuffle(batch);
+    rememberRadioTracks(batch);
+    return batch;
   },
 };
 
 const startStream = async (mode) => {
-  streamMode = mode;
+  const myReq = ++streamReqId;
+  const startGen = getQueueGen();
   const titles = { library: "Бібліотека", mix: "Мікс", recs: "Рекомендації" };
   try {
     toast(`Запуск потоку: ${titles[mode]}…`);
-    streamTracks = await STREAM_SOURCES[mode]();
-    if (!streamTracks.length) return toast("Не вдалося знайти треки");
-    playList(streamTracks, 0);
+    const tracks = await STREAM_SOURCES[mode]();
+    if (myReq !== streamReqId || startGen !== getQueueGen()) return;
+    if (!tracks.length) return toast("Не вдалося знайти треки");
+    playList(tracks, 0, { type: "stream", mode });
   } catch (err) {
+    if (myReq !== streamReqId || startGen !== getQueueGen()) return;
     toast(err.message);
   }
 };
 
-const refillStream = async () => {
-  if (!streamMode) return;
+const refillStream = async (meta, { isCurrent }) => {
+  if (meta?.type !== "stream" || !STREAM_SOURCES[meta.mode]) return;
   try {
-    const more = await STREAM_SOURCES[streamMode]();
+    const more = await STREAM_SOURCES[meta.mode]();
+    if (!isCurrent()) return;
     if (more.length) appendToQueue(more);
   } catch { /* silent */ }
+};
+
+const handleQueueEnd = async (meta, { isCurrent }) => {
+  if (!meta) return false;
+
+  if (meta.type === "recs-tab") {
+    toast("Оновлюємо список рекомендацій…");
+    const ok = await loadRecs({ excludePrev: true });
+    if (!isCurrent()) return true;
+    if (!ok || !recs.length) return false;
+    playList(recs, 0, { type: "recs-tab" });
+    return true;
+  }
+
+  if (meta.type === "stream" && STREAM_SOURCES[meta.mode]) {
+    try {
+      const more = await STREAM_SOURCES[meta.mode]();
+      if (!isCurrent()) return true;
+      if (!more.length) return false;
+      playList(more, 0, meta);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 };
 
 ["library", "mix", "recs"].forEach((mode) => {
@@ -773,8 +1066,8 @@ $("#open-settings").addEventListener("click", openSettings);
 $("#scrobble-chip").addEventListener("click", openSettings);
 
 // ── Top controls ──────────────────────────────────────────────────────
-$("#recs-refresh").addEventListener("click", loadRecs);
-$("#recs-play").addEventListener("click", () => recs.length && playList(recs, 0));
+$("#recs-refresh").addEventListener("click", () => loadRecs({ excludePrev: true }));
+$("#recs-play").addEventListener("click", () => recs.length && playList(recs, 0, { type: "recs-tab" }));
 
 $("#top-tabs").addEventListener("click", ({ target }) => {
   const { type } = target.dataset;
@@ -906,6 +1199,7 @@ initPlayer({
   onChange: markActive,
   onScrobbled: () => { loadRecent(); renderStats(); },
   onQueueLow: refillStream,
+  onQueueEnd: handleQueueEnd,
 });
 
 try {

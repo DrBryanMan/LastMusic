@@ -16,10 +16,14 @@ const PIPED_INSTANCES = [
   "https://api.piped.private.coffee",
 ];
 
-const hooks = { onChange() {}, onScrobbled() {}, onQueueLow() {} };
+const hooks = { onChange() {}, onScrobbled() {}, onQueueLow() {}, onQueueEnd() {} };
 
 let queue = [];
 let idx = -1;
+let queueMeta = null;
+let queueGen = 0;
+let queueHadSuccess = false;
+let queueRefreshPending = false;
 let mode = localStorage.getItem(LS_MODE) === "video" ? "video" : "song";
 let session = null; // { track, startedAt, played, announced, done, fallbackDuration, currentId, altIds }
 let request = 0;    // номер останнього запиту: відсікає застарілі відповіді й таймери
@@ -67,7 +71,10 @@ export const activeKey = () => {
 
 export const currentTrack = () => queue[idx] || null;
 
+export const getQueueGen = () => queueGen;
+
 export const appendToQueue = (tracks) => {
+  if (!tracks?.length) return;
   queue.push(...tracks);
   queueLowFired = false;
   if (idx >= 0 && (!prefetched || prefetched.index !== idx + 1)) {
@@ -257,7 +264,7 @@ const ytmWatchUrl = (id) => `https://music.youtube.com/watch?v=${id}`;
 
 const skipAfter = (index, ms = SKIP_DELAY_MS) => {
   const id = request;
-  setTimeout(() => id === request && playIndex(index + 1), ms);
+  setTimeout(() => id === request && playIndex(index + 1, "error"), ms);
 };
 
 // ── Онлайн-пошук через Piped API та YT.Player (для GitHub Pages) ─────
@@ -358,6 +365,7 @@ const ensureYtPlayer = async () => {
           onStateChange: ({ data }) => {
             if (!useCloudFallback) return;
             const { PLAYING, ENDED } = YT.PlayerState;
+            if (data === PLAYING) queueHadSuccess = true;
             updatePlayIcons(data === PLAYING);
             updateProgressUI();
             hooks.onChange();
@@ -457,6 +465,7 @@ const prepareNextTrack = async (nextIndex) => {
 const bindAudioEvents = (audioEl) => {
   audioEl.addEventListener("play", () => {
     if (useCloudFallback || audioEl !== activeAudio) return;
+    queueHadSuccess = true;
     updatePlayIcons(true);
     if (mode === "video") getVideoEl()?.play().catch(() => {});
     hooks.onChange();
@@ -495,14 +504,63 @@ const bindAudioEvents = (audioEl) => {
 bindAudioEvents(activeAudio);
 bindAudioEvents(nextAudio);
 
+const maybeTriggerQueueLow = (currentIndex) => {
+  const remaining = queue.length - currentIndex;
+  if (remaining <= QUEUE_LOW_THRESHOLD && !queueLowFired && queueMeta) {
+    queueLowFired = true;
+    const gen = queueGen;
+    hooks.onQueueLow(queueMeta, { isCurrent: () => gen === queueGen });
+  }
+};
+
+const handleQueueEnded = (reason) => {
+  if (queueRefreshPending) return;
+  request++;
+  updatePlayIcons(false);
+  getVideoEl()?.pause();
+  activeAudio.pause();
+  if (ytPlayer?.pauseVideo) {
+    try { ytPlayer.pauseVideo(); } catch {}
+  }
+
+  const meta = queueMeta;
+  const hadPlayback = queueHadSuccess;
+  const gen = ++queueGen;
+  const isCurrent = () => gen === queueGen;
+
+  if (queue.length > 0 && meta && hooks.onQueueEnd && !(reason === "error" && !hadPlayback)) {
+    const handled = hooks.onQueueEnd(meta, { reason, hadPlayback, isCurrent });
+    if (handled) {
+      if (typeof handled?.then === "function") {
+        queueRefreshPending = true;
+        setStatus("Оновлення списку…");
+        setLoading(true);
+        handled.then((started) => {
+          if (!isCurrent()) return;
+          queueRefreshPending = false;
+          setLoading(false);
+          if (!started) setStatus("Черга закінчилась");
+        }).catch(() => {
+          if (!isCurrent()) return;
+          queueRefreshPending = false;
+          setLoading(false);
+          setStatus("Черга закінчилась");
+        });
+      }
+      hooks.onChange();
+      return;
+    }
+  }
+
+  setStatus("Черга закінчилась");
+  hooks.onChange();
+};
+
 const handleTrackEnded = () => {
   const nextIdx = idx + 1;
   const nextTrack = queue[nextIdx];
   if (!nextTrack) {
-    updatePlayIcons(false);
-    getVideoEl()?.pause();
-    setStatus("Черга закінчилась");
-    hooks.onChange();
+    handleQueueEnded("ended");
     return;
   }
 
@@ -518,12 +576,7 @@ const handleTrackEnded = () => {
   ) {
     request++;
     idx = nextIdx;
-
-    const remaining = queue.length - idx;
-    if (remaining <= QUEUE_LOW_THRESHOLD && !queueLowFired) {
-      queueLowFired = true;
-      hooks.onQueueLow();
-    }
+    maybeTriggerQueueLow(idx);
 
     const oldAudio = activeAudio;
     activeAudio = nextAudio;
@@ -556,7 +609,7 @@ const handleTrackEnded = () => {
     return;
   }
 
-  playIndex(nextIdx);
+  playIndex(nextIdx, "ended");
 };
 
 // ── Скроблінг Last.fm ───────────────────────────────────────────────
@@ -720,18 +773,14 @@ export const setMode = async (newMode) => {
 };
 
 // ── Відтворення треку за індексом у черзі ───────────────────────────
-export const playIndex = async (index) => {
+export const playIndex = async (index, reason = "manual") => {
   const track = queue[index];
   if (!track) {
-    updatePlayIcons(false);
-    return setStatus("Черга закінчилась");
+    handleQueueEnded(reason);
+    return;
   }
 
-  const remaining = queue.length - index;
-  if (remaining <= QUEUE_LOW_THRESHOLD && !queueLowFired) {
-    queueLowFired = true;
-    hooks.onQueueLow();
-  }
+  maybeTriggerQueueLow(index);
 
   const current = ++request;
   idx = index;
@@ -795,9 +844,13 @@ export const playIndex = async (index) => {
   }
 };
 
-export const playList = (list, index = 0) => {
-  queue = list;
+export const playList = (list, index = 0, meta = null) => {
+  queue = [...list];
+  queueMeta = meta;
+  queueGen++;
   queueLowFired = false;
+  queueHadSuccess = false;
+  queueRefreshPending = false;
   prefetched = null;
   return playIndex(index);
 };
@@ -815,12 +868,12 @@ export const initPlayer = (options) => {
     videoEl.addEventListener("click", togglePlay);
   }
 
-  $("#prev")?.addEventListener("click", () => playIndex(Math.max(0, idx - 1)));
-  $("#next")?.addEventListener("click", () => playIndex(idx + 1));
+  $("#prev")?.addEventListener("click", () => playIndex(Math.max(0, idx - 1), "manual"));
+  $("#next")?.addEventListener("click", () => playIndex(idx + 1, "manual"));
   $("#toggle")?.addEventListener("click", togglePlay);
 
-  $("#mini-prev")?.addEventListener("click", () => playIndex(Math.max(0, idx - 1)));
-  $("#mini-next")?.addEventListener("click", () => playIndex(idx + 1));
+  $("#mini-prev")?.addEventListener("click", () => playIndex(Math.max(0, idx - 1), "manual"));
+  $("#mini-next")?.addEventListener("click", () => playIndex(idx + 1, "manual"));
   $("#mini-toggle")?.addEventListener("click", togglePlay);
 
   // Перемикач «Пісня | Відео»

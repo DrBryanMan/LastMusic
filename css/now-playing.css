@@ -96,9 +96,12 @@
 .now-stat-artist .now-stat-icon,
 .now-stat-artist strong { color: light-dark(#7e22ce, #c084fc); }
 
-.now-love-btn {
+.now-love-btn,
+.now-playlist-btn {
   width: 40px;
   height: 40px;
+  padding: 0;
+  line-height: 0;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -106,41 +109,71 @@
   background: var(--subtle);
   color: var(--text-3);
   cursor: pointer;
-  transition: transform 0.15s, color 0.15s, background 0.15s, border-color 0.15s;
+  scale: 1;
+  transition: scale 0.15s ease-out, color 0.15s ease-out, background 0.15s ease-out, border-color 0.15s ease-out;
   flex: none;
 }
+.now-love-btn:hover,
+.now-playlist-btn:hover {
+  scale: 1.1;
+}
+.now-love-btn:active,
+.now-playlist-btn:active {
+  scale: 0.96;
+}
+@supports not (translate: 0px) {
+  .now-love-btn,
+  .now-playlist-btn {
+    transform: scale(1);
+    transition: transform 0.15s ease-out, color 0.15s ease-out, background 0.15s ease-out, border-color 0.15s ease-out;
+  }
+  .now-love-btn:hover,
+  .now-playlist-btn:hover {
+    transform: scale(1.1);
+  }
+  .now-love-btn:active,
+  .now-playlist-btn:active {
+    transform: scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .now-love-btn,
+  .now-playlist-btn {
+    transition: none;
+  }
+}
+.now-love-btn svg.i,
+.now-playlist-btn svg.i {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
 .now-love-btn:hover {
   color: #f43f5e;
   background: rgba(244, 63, 94, 0.12);
-  transform: scale(1.1);
 }
 .now-love-btn.loved {
   color: #f43f5e;
   border-color: rgba(244, 63, 94, 0.4);
   background: rgba(244, 63, 94, 0.16);
 }
-.now-love-btn svg.i { width: 18px; height: 18px; fill: currentColor; }
 
-.now-playlist-btn {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--stroke);
-  background: var(--subtle);
-  color: var(--text-3);
-  cursor: pointer;
-  transition: transform 0.15s, color 0.15s, background 0.15s, border-color 0.15s;
-  flex: none;
-}
 .now-playlist-btn:hover {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 15%, transparent);
   border-color: var(--accent);
-  transform: scale(1.1);
 }
-.now-playlist-btn svg.i { width: 18px; height: 18px; fill: currentColor; }
+.now-playlist-btn.in-playlist {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.now-playlist-btn.in-playlist:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
 
 /* ── Mobile Responsive Adjustments ─────────────────────────────────── */
 @media (max-width: 640px) {

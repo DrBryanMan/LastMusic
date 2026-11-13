@@ -1,5 +1,5 @@
 import {
-  $, h, fmt, asArray, toast, icon, trackCoverEl, artistHref, key,
+  $, h, fmt, ago, asArray, toast, icon, trackCoverEl, artistHref, key,
   readJSON, writeJSON, isTrackLoved, setTrackLoved, shuffle,
 } from "./utils.js";
 import { config, lfm, loveTrack, unloveTrack } from "./lastfm.js";
@@ -44,9 +44,11 @@ export const formatPlaylistCount = (count) => {
 // ── Fast In-Memory Track Index ───────────────────────────────────────
 // Map: trackKey -> Set of playlist titles
 const trackPlaylistIndex = new Map();
+let indexInitialized = false;
 
 export const refreshTrackPlaylistIndex = () => {
   trackPlaylistIndex.clear();
+  indexInitialized = true;
   const playlists = getPlaylists();
   for (const pl of playlists) {
     for (const t of pl.tracks || []) {
@@ -60,50 +62,58 @@ export const refreshTrackPlaylistIndex = () => {
   }
 };
 
+const ensureTrackPlaylistIndex = () => {
+  if (!indexInitialized) refreshTrackPlaylistIndex();
+};
+
+const formatPlBtnTitle = (names) => (
+  names.length > 0
+    ? `Вже у плейлистах: ${names.join(", ")} (натисни для керування)`
+    : "Додати в плейлист"
+);
+
 export const isTrackInAnyPlaylist = (artist, title) => {
   if (!artist || !title) return false;
+  ensureTrackPlaylistIndex();
   const k = key(artist, title);
   return trackPlaylistIndex.has(k) && trackPlaylistIndex.get(k).size > 0;
 };
 
 export const getTrackPlaylistNames = (artist, title) => {
   if (!artist || !title) return [];
+  ensureTrackPlaylistIndex();
   const k = key(artist, title);
   return Array.from(trackPlaylistIndex.get(k) || []);
 };
 
 export const updateTrackPlaylistButtons = () => {
   refreshTrackPlaylistIndex();
-  document.querySelectorAll(".btn-add-pl").forEach((btn) => {
-    const row = btn.closest("[data-key]");
-    if (row?.dataset?.key) {
-      const k = row.dataset.key;
-      const inAny = trackPlaylistIndex.has(k) && trackPlaylistIndex.get(k).size > 0;
-      btn.classList.toggle("in-playlist", inAny);
-      const names = Array.from(trackPlaylistIndex.get(k) || []);
-      btn.title = inAny
-        ? `Вже у плейлистах: ${names.join(", ")} (натисни для керування)`
-        : "Додати в плейлист";
-    }
+  document.querySelectorAll(".btn-add-pl, .now-playlist-btn").forEach((btn) => {
+    const k = btn.dataset?.key || btn.closest("[data-key]")?.dataset?.key;
+    if (!k) return;
+    const names = Array.from(trackPlaylistIndex.get(k) || []);
+    const inAny = names.length > 0;
+    btn.classList.toggle("in-playlist", inAny);
+    btn.title = formatPlBtnTitle(names);
   });
 };
 
 export const createAddPlBtn = (track, cls = "btn icon btn-add-pl") => {
-  const inPlaylists = isTrackInAnyPlaylist(track.artist, track.title);
-  const names = getTrackPlaylistNames(track.artist, track.title);
-  const titleAttr = inPlaylists
-    ? `Вже у плейлистах: ${names.join(", ")} (натисни для керування)`
-    : "Додати в плейлист";
-
-  return h("button", {
+  const names = getTrackPlaylistNames(track?.artist, track?.title);
+  const inPlaylists = names.length > 0;
+  const trackKey = track?.artist && track?.title ? key(track.artist, track.title) : null;
+  const props = {
     type: "button",
     class: `${cls}${inPlaylists ? " in-playlist" : ""}`,
-    title: titleAttr,
+    title: formatPlBtnTitle(names),
     onclick: (e) => {
       e.stopPropagation();
       openAddToPlaylistModal(track);
     },
-  }, h("svg", { class: "i" }, h("use", { href: "#i-playlist-add" })));
+  };
+  if (trackKey) props["data-key"] = trackKey;
+
+  return h("button", props, h("svg", { class: "i" }, h("use", { href: "#i-playlist-add" })));
 };
 
 // ── Playlists Storage & CRUD ─────────────────────────────────────────
@@ -1100,9 +1110,11 @@ const mountPlaylistsOverview = (container) => {
       );
 
       const descEl = pl.description ? h("div", { class: "playlist-card-desc", title: pl.description }, pl.description) : null;
+      const updatedTs = pl.updatedAt || pl.createdAt;
+      const updatedLabel = updatedTs ? ago(Math.floor(updatedTs / 1000)) : "";
       const metaEl = h("div", { class: "playlist-card-meta" },
         h("span", {}, `${pl.tracks?.length || 0} ${formatTrackCount(pl.tracks?.length || 0)}`),
-        h("span", {}, ago(Math.floor(pl.updatedAt / 1000))),
+        updatedLabel ? h("span", {}, updatedLabel) : null,
       );
 
       const infoEl = h("div", { class: "playlist-card-info" }, titleRow, descEl, metaEl);
@@ -1176,8 +1188,10 @@ const mountPlaylistDetail = (container, playlistId) => {
 
     const metaItems = [
       `${playlist.tracks?.length || 0} ${formatTrackCount(playlist.tracks?.length || 0)}`,
-      `Створено ${new Date(playlist.createdAt).toLocaleDateString("uk-UA")}`,
     ];
+    if (playlist.createdAt) {
+      metaItems.push(`Створено ${new Date(playlist.createdAt).toLocaleDateString("uk-UA")}`);
+    }
     if (isSpotify && playlist.spotifySyncedAt) {
       metaItems.push(`Остання синхронізація: ${ago(Math.floor(playlist.spotifySyncedAt / 1000))}`);
     }
