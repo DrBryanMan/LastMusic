@@ -1,13 +1,20 @@
 import {
   $, h, fmt, ago, asArray, key, shuffle, toast, cover, icon,
   getArtistImage, trackCoverEl, artistHref, createCustomSelect,
-  isTrackLoved, setTrackLoved,
+  isTrackLoved, setTrackLoved, attachDialogLightDismiss,
 } from "./utils.js";
 import {
   config, loadConfig, saveConfig, startAuth, finishAuth, lfm, normalize, TOP,
   loveTrack, unloveTrack,
 } from "./lastfm.js";
-import { initPlayer, playList, appendToQueue, activeKey, currentTrack, togglePlay, isPlaying, getQueueGen } from "./player.js";
+import {
+  initPlayer, playList, appendToQueue, activeKey, currentTrack, togglePlay, isPlaying, getQueueGen,
+  seekBy, playPrev, playNext, cycleRepeat, toggleShuffle, flushOfflineScrobbles,
+} from "./player.js";
+import { getPlayerSettings, savePlayerSettings, getPendingScrobbles } from "./scrobble-queue.js";
+import { applyTheme, setTheme, cycleTheme, createTrackRow, playAlbum } from "./ui-shared.js";
+import { openQueueDrawer, renderQueueDrawerContent, openVersionsModal } from "./queue-drawer.js";
+import { openLyricsModal } from "./lyrics.js";
 import { mountLovedView } from "./loved.js";
 import { mountPlaylistsView, openAddToPlaylistModal, getPlaylists, savePlaylists, createAddPlBtn } from "./playlists.js";
 import {
@@ -20,6 +27,11 @@ import {
 } from "./spotify.js";
 import { mountLibraryView } from "./library.js";
 import { mountArtistView } from "./artist.js";
+import { mountSearchView } from "./search.js";
+import { mountAlbumView } from "./album.js";
+import { mountStatsView } from "./stats.js";
+
+applyTheme();
 
 // ── Localhost -> 127.0.0.1 Auto-migration (Spotify OAuth compatibility) ──
 if (location.hostname === "localhost") {
@@ -151,31 +163,37 @@ const updateMiniPlayerBar = () => {
 
 // ── Track row ────────────────────────────────────────────────────────
 const trackRow = (t, list, index, tag, fraction, queueMeta = null) => {
-  const play = () => playList(list, index, queueMeta);
-  const thumbEl = trackCoverEl(t, "thumb", lfm);
-
-  const artistLink = t.title && h("a", {
-    class: "artist-link",
-    href: artistHref(t.artist),
-    onclick: (e) => e.stopPropagation(),
-  }, t.artist);
-
-  const addPlBtn = createAddPlBtn(t);
-
-  return h("li", {
-    class: "row", tabindex: 0, role: "button", "data-key": key(t.artist, t.title),
-    onclick: play,
-    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); play(); } },
-  },
-    thumbEl,
-    h("div", { class: "meta" },
-      h("b", {}, t.title || t.artist),
-      artistLink && h("span", {}, artistLink),
-    ),
-    tag && h("span", { class: "tag" }, tag),
-    addPlBtn,
-    fraction != null && h("i", { class: "bar", style: `--w:${(fraction * 100).toFixed(1)}%` }),
-  );
+  const row = createTrackRow(t, index, list, {
+    createPlaylistBtn: createAddPlBtn,
+    isRecent: false,
+  });
+  if (tag) {
+    let tagEl = row.querySelector(".tag");
+    if (!tagEl) {
+      tagEl = h("span", { class: "tag" }, tag);
+      const meta = row.querySelector(".meta");
+      meta?.after(tagEl);
+    } else {
+      tagEl.textContent = tag;
+    }
+  }
+  if (fraction != null) {
+    let bar = row.querySelector(".bar");
+    if (!bar) {
+      bar = h("i", { class: "bar", style: `--w:${(fraction * 100).toFixed(1)}%` });
+      row.append(bar);
+    }
+  }
+  if (queueMeta) {
+    row.querySelectorAll(".row-cover-btn, .row-title-btn").forEach((btn) => {
+      btn.onclick = (e) => { e.stopPropagation(); playList(list, index, queueMeta); };
+    });
+    row.onclick = (e) => {
+      if (e.target.closest("a, button, .drag-handle")) return;
+      playList(list, index, queueMeta);
+    };
+  }
+  return row;
 };
 
 const fillList = (selector, rows, emptyText) =>
@@ -433,17 +451,27 @@ const renderGrid = (items, type) => {
   }
   box.className = "";
   const grid = h("div", { class: "grid-top" });
-  grid.append(...items.map((item, i) => {
+  grid.append(...items.map((item) => {
+    const albHref = `#/album?artist=${encodeURIComponent(item.artist)}&name=${encodeURIComponent(item.title)}`;
     const onCardClick = () => {
-      if (type === "artists") {
-        location.hash = artistHref(item.artist);
-      } else {
-        playList(items.map((x) => ({ artist: x.artist, title: x.title || "" })), i);
-      }
+      location.hash = type === "artists" ? artistHref(item.artist) : albHref;
     };
 
     const imgWrap = h("div", { class: "grid-card-ph" }, icon("note"));
     imgWrap.dataset.pending = "1";
+
+    const thumbBox = type === "albums"
+      ? h("div", { style: "position:relative;" },
+          imgWrap,
+          h("button", {
+            type: "button",
+            class: "playlist-card-play-btn",
+            title: "Слухати альбом",
+            "aria-label": `Слухати «${item.title}»`,
+            onclick: (e) => { e.stopPropagation(); playAlbum(item.artist, item.title, item.img); },
+          }, icon("play")),
+        )
+      : imgWrap;
 
     const label = type === "albums"
       ? h("div", { class: "grid-card-info" },
@@ -462,9 +490,9 @@ const renderGrid = (items, type) => {
 
     const card = h("div", {
       class: "grid-card", tabindex: 0, role: "button",
-      onclick: onCardClick,
+      onclick: (e) => { if (!e.target.closest("a, button")) onCardClick(); },
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCardClick(); } },
-    }, imgWrap, label);
+    }, thumbBox, label);
 
     if (type === "artists") {
       const tryImg = item.img
@@ -497,7 +525,8 @@ const loadRecent = async () => {
       .map(normalize.recent)
       .filter((t) => t.title && t.title !== "undefined");
     const cur = currentTrack();
-    renderNow(cur && cur.title ? { ...cur, live: true } : tracks[0]);
+    const localLive = cur && cur.title && isPlaying();
+    renderNow(localLive ? { ...cur, live: true } : tracks[0]);
     const finished = tracks.filter((t) => !t.live);
     fillList("#recent", finished.map((t, i) => trackRow(t, finished, i, ago(t.ts))), "Порожньо");
     markActive();
@@ -917,6 +946,7 @@ const handleQueueEnd = async (meta, { isCurrent }) => {
 
 // ── Settings & auth ───────────────────────────────────────────────────
 const dialog = $("#settings");
+attachDialogLightDismiss(dialog);
 const form = $("#settings-form");
 const formValues = () => Object.fromEntries(new FormData(form));
 
@@ -942,13 +972,26 @@ const renderSpotifyState = () => {
   }
 };
 
+const renderPendingScrobblesState = () => {
+  const count = getPendingScrobbles().length;
+  const infoEl = $("#pending-scrobbles-info");
+  const flushBtn = $("#flush-scrobbles-btn");
+  if (infoEl) infoEl.textContent = count > 0 ? `У черзі: ${count}` : "Черга порожня";
+  if (flushBtn) flushBtn.hidden = count === 0;
+};
+
 const openSettings = () => {
   for (const name of ["user", "lfmKey"]) form.elements[name].value = config[name] ?? "";
   form.elements.lfmSecret.value = "";
   form.elements.lfmSecret.placeholder = config.hasSecret ? "Збережено у localStorage — залиш порожнім" : "";
+  const pSettings = getPlayerSettings();
+  if (form.elements.theme) form.elements.theme.value = pSettings.theme;
+  if (form.elements.scrobblePercent) form.elements.scrobblePercent.value = String(pSettings.scrobblePercent);
+  if (form.elements.customPipedUrl) form.elements.customPipedUrl.value = pSettings.customPipedUrl;
   $("#auth-finish").hidden = !sessionStorage.getItem("scrobble-deck:pendingToken");
   renderScrobbleState();
   renderSpotifyState();
+  renderPendingScrobblesState();
   dialog.showModal();
 };
 
@@ -958,12 +1001,24 @@ form.addEventListener("submit", async (e) => {
   if (vals.spotifyClientId !== undefined) {
     saveSpotifyConfig({ clientId: vals.spotifyClientId.trim() });
   }
+  const savedP = savePlayerSettings({
+    ...(vals.theme ? { theme: vals.theme } : {}),
+    ...(vals.scrobblePercent ? { scrobblePercent: Number(vals.scrobblePercent) } : {}),
+    customPipedUrl: vals.customPipedUrl || "",
+  });
+  setTheme(savedP.theme);
   try {
     await saveConfig(vals);
   } catch (err) {
     return toast(err.message);
   }
   start();
+});
+
+$("#flush-scrobbles-btn")?.addEventListener("click", async () => {
+  const sent = await flushOfflineScrobbles();
+  renderPendingScrobblesState();
+  if (!sent) toast("Не вдалося відправити — перевірте підключення або авторизацію Last.fm");
 });
 
 $("#spotify-copy-uri")?.addEventListener("click", () => {
@@ -1017,22 +1072,28 @@ $("#auth-finish").addEventListener("click", async () => {
   }
 });
 
-// Експорт та імпорт конфігурації
+// Експорт та імпорт конфігурації (секрети додаються тільки за явною згодою)
 $("#export-config")?.addEventListener("click", () => {
+  const includeSecrets = Boolean($("#export-include-secrets")?.checked);
+  const spCfg = getSpotifyConfig();
   const exportData = {
     user: config.user,
-    lfmKey: config.lfmKey,
-    lfmSecret: config.lfmSecret,
-    sk: config.sk,
+    playerSettings: getPlayerSettings(),
+    spotifyClientId: spCfg.clientId || "",
     playlists: getPlaylists(),
+    ...(includeSecrets ? {
+      lfmKey: config.lfmKey,
+      lfmSecret: config.lfmSecret,
+      sk: config.sk,
+    } : {}),
   };
   const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `lastmusic-config-${config.user || "backup"}.json`;
+  a.download = `lastmusic-${includeSecrets ? "full" : "safe"}-${config.user || "backup"}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
-  toast("Конфігурацію та плейлисти експортовано у файл");
+  toast(includeSecrets ? "Повний бекап з ключами експортовано" : "Безпечний бекап експортовано (без секретних ключів)");
 });
 
 const importFile = $("#import-file");
@@ -1044,6 +1105,13 @@ importFile?.addEventListener("change", async (e) => {
     const text = await file.text();
     const data = JSON.parse(text);
     await saveConfig(data);
+    if (data.playerSettings) {
+      savePlayerSettings(data.playerSettings);
+      applyTheme();
+    }
+    if (data.spotifyClientId) {
+      saveSpotifyConfig({ clientId: data.spotifyClientId });
+    }
     if (Array.isArray(data.playlists) && data.playlists.length > 0) {
       const existing = getPlaylists();
       const existingIds = new Set(existing.map((p) => p.id));
@@ -1064,6 +1132,71 @@ importFile?.addEventListener("change", async (e) => {
 $("#settings-cancel").addEventListener("click", () => dialog.close("cancel"));
 $("#open-settings").addEventListener("click", openSettings);
 $("#scrobble-chip").addEventListener("click", openSettings);
+$("#theme-toggle-btn")?.addEventListener("click", cycleTheme);
+$("#queue-btn")?.addEventListener("click", openQueueDrawer);
+$("#mini-queue-btn")?.addEventListener("click", openQueueDrawer);
+$("#lyrics-btn")?.addEventListener("click", () => openLyricsModal());
+$("#versions-btn")?.addEventListener("click", () => openVersionsModal());
+
+// Appbar universal search
+$("#global-search-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#global-search-input")?.value.trim() || "";
+  location.hash = q ? `#/search?q=${encodeURIComponent(q)}` : "#/search";
+});
+
+// Global Keyboard Shortcuts
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = document.activeElement?.tagName;
+  const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
+  if (inInput || document.querySelector("dialog[open]")) return;
+
+  switch (e.key) {
+    case " ":
+      e.preventDefault();
+      togglePlay();
+      break;
+    case "ArrowLeft":
+    case "j":
+    case "J":
+      e.preventDefault();
+      if (e.shiftKey) playPrev();
+      else seekBy(-5);
+      break;
+    case "ArrowRight":
+    case "l":
+    case "L":
+      e.preventDefault();
+      if (e.shiftKey) playNext();
+      else seekBy(5);
+      break;
+    case "m":
+    case "M":
+      $("#mute-btn")?.click();
+      break;
+    case "r":
+    case "R":
+      cycleRepeat();
+      break;
+    case "s":
+    case "S":
+      toggleShuffle();
+      break;
+    case "q":
+    case "Q":
+      openQueueDrawer();
+      break;
+    case "t":
+    case "T":
+      openLyricsModal();
+      break;
+    case "/":
+      e.preventDefault();
+      $("#global-search-input")?.focus();
+      break;
+  }
+});
 
 // ── Top controls ──────────────────────────────────────────────────────
 $("#recs-refresh").addEventListener("click", () => loadRecs({ excludePrev: true }));
@@ -1078,7 +1211,7 @@ $("#top-tabs").addEventListener("click", ({ target }) => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && config.user) {
+  if (!document.hidden && config.user && config.lfmKey) {
     loadRecent();
     renderStats();
   }
@@ -1102,6 +1235,10 @@ const handleRoute = () => {
       link.classList.toggle("active", route === "playlists");
     } else if (path.startsWith("/library")) {
       link.classList.toggle("active", route === "library");
+    } else if (path.startsWith("/search")) {
+      link.classList.toggle("active", route === "search");
+    } else if (path.startsWith("/stats")) {
+      link.classList.toggle("active", route === "stats");
     } else {
       link.classList.remove("active");
     }
@@ -1142,6 +1279,19 @@ const handleRoute = () => {
       const artistName = qParams.get("name") || "";
       document.title = `${artistName || "Виконавець"} — LastMusic`;
       mountArtistView(subContent, artistName);
+    } else if (path.startsWith("/album")) {
+      const artistName = qParams.get("artist") || "";
+      const albumName = qParams.get("name") || "";
+      document.title = `${albumName || "Альбом"} — LastMusic`;
+      mountAlbumView(subContent, artistName, albumName);
+    } else if (path.startsWith("/search")) {
+      const q = qParams.get("q") || "";
+      document.title = q ? `Пошук: ${q} — LastMusic` : "Пошук — LastMusic";
+      if ($("#global-search-input") && q) $("#global-search-input").value = q;
+      mountSearchView(subContent, q);
+    } else if (path.startsWith("/stats")) {
+      document.title = "Аналітика — LastMusic";
+      mountStatsView(subContent);
     }
   }
 };
@@ -1174,22 +1324,43 @@ document.querySelector('#mobile-bottom-nav a[data-route="home"]')?.addEventListe
   }
 });
 
-// ── Start ─────────────────────────────────────────────────────────────
+// ── Start (Не блокує інтерфейс без Last.fm, lazy load recs) ──────────
+const showGuestNotice = () => {
+  const recBox = $("#recent");
+  if (recBox) {
+    recBox.replaceChildren(
+      h("li", { class: "empty guest-banner" },
+        h("div", {}, "Last.fm ще не підключено. Ви можете користуватись пошуком, плейлистами та Spotify уже зараз!"),
+        h("button", { type: "button", class: "btn accent sm", onclick: openSettings }, "Налаштувати Last.fm"),
+      ),
+    );
+  }
+  const topBox = $("#top-list");
+  if (topBox) topBox.replaceChildren(h("li", { class: "empty" }, "Підключіть Last.fm у налаштуваннях, щоб бачити ваш чарт."));
+};
+
 const start = async () => {
   clearInterval(pollId);
   clearInterval(statsId);
   renderScrobbleState();
   initPlayerObserver();
-  if (!config.user || !config.lfmKey) return openSettings();
+  if (!config.user || !config.lfmKey) {
+    showGuestNotice();
+    return;
+  }
 
   try {
     await renderStats();
   } catch (err) {
     toast(err.message);
-    return openSettings();
+    return;
   }
 
-  await Promise.all([loadRecent(), loadTop(), loadRecs()]);
+  await Promise.all([
+    loadRecent(),
+    loadTop(),
+    ...(currentTab === "recs" ? [loadRecs()] : []),
+  ]);
 
   pollId = setInterval(loadRecent, POLL_MS);
   statsId = setInterval(renderStats, STATS_POLL_MS);
@@ -1197,6 +1368,7 @@ const start = async () => {
 
 initPlayer({
   onChange: markActive,
+  onQueueChange: renderQueueDrawerContent,
   onScrobbled: () => { loadRecent(); renderStats(); },
   onQueueLow: refillStream,
   onQueueEnd: handleQueueEnd,
@@ -1209,6 +1381,7 @@ try {
 // Check for Spotify OAuth callback in URL
 const urlQuery = new URLSearchParams(location.search);
 const spotifyCode = urlQuery.get("code");
+const spotifyState = urlQuery.get("state");
 const spotifyError = urlQuery.get("error");
 
 if (spotifyError) {
@@ -1219,7 +1392,7 @@ if (spotifyError) {
   const cleanUrl = `${location.origin}${location.pathname}${location.hash}`;
   window.history.replaceState({}, document.title, cleanUrl);
   try {
-    const spCfg = await handleSpotifyCallback(spotifyCode);
+    const spCfg = await handleSpotifyCallback(spotifyCode, spotifyState);
     toast(`Spotify успішно підключено як ${spCfg.user?.name || "користувач"}! 🟢`);
     renderSpotifyState();
   } catch (err) {
@@ -1230,3 +1403,8 @@ if (spotifyError) {
 
 start();
 handleRoute();
+
+// ── Service Worker (PWA) ──────────────────────────────────────────────
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}

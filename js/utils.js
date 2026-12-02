@@ -6,7 +6,13 @@ export const fmt = new Intl.NumberFormat("uk-UA");
 const rtf = new Intl.RelativeTimeFormat("uk", { numeric: "auto" });
 
 // ── Мережа ──────────────────────────────────────────────────────────
-export const fetchJSON = async (url, init) => (await fetch(url, init)).json();
+export const fetchJSON = async (url, init) => {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${res.statusText || url}`);
+  }
+  return res.json();
+};
 
 // ── Сховище ─────────────────────────────────────────────────────────
 export const readJSON = (key, fallback) => {
@@ -69,7 +75,9 @@ export const shuffle = (list) => {
 };
 
 export const ago = (ts) => {
-  const sec = Math.round(ts - Date.now() / 1000);
+  const n = Number(ts);
+  if (!ts || !Number.isFinite(n)) return "";
+  const sec = Math.round(n - Date.now() / 1000);
   const [value, unit] =
     Math.abs(sec) < 3600 ? [Math.round(sec / 60), "minute"]
     : Math.abs(sec) < 86400 ? [Math.round(sec / 3600), "hour"]
@@ -87,51 +95,128 @@ export const coverEl = (url, cls) =>
 
 export const artistHref = (artist) => `#/artist?name=${encodeURIComponent(artist)}`;
 
-// ── Custom Acrylic Select Component ──────────────────────────────────
-export const createCustomSelect = ({ options, value, onChange }) => {
+// ── Custom Acrylic Select Component (Delegated + Accessible) ──────────
+let selectListenersBound = false;
+const closeAllSelects = (except = null) => {
+  document.querySelectorAll(".custom-select.open").forEach((el) => {
+    if (el !== except) {
+      el.classList.remove("open");
+      const btn = el.querySelector(".custom-select-trigger");
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    }
+  });
+};
+
+const ensureSelectGlobalListeners = () => {
+  if (selectListenersBound || typeof document === "undefined") return;
+  selectListenersBound = true;
+  document.addEventListener("click", (e) => {
+    const inside = e.target?.closest?.(".custom-select");
+    closeAllSelects(inside || null);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeAllSelects(null);
+  });
+};
+
+export const createCustomSelect = ({ options, value, onChange, ariaLabel = "Вибір значення" }) => {
+  ensureSelectGlobalListeners();
   let currentVal = value;
+  let optionEls = [];
+  const menuId = `cs-menu-${Math.random().toString(36).slice(2, 9)}`;
   const container = h("div", { class: "custom-select" });
   const labelEl = h("span", {}, options.find((o) => o.value === currentVal)?.label || currentVal);
+
+  const setOpen = (open) => {
+    closeAllSelects(open ? container : null);
+    container.classList.toggle("open", open);
+    trigger.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+
+  const selectValue = (val, focusTrigger = false) => {
+    const changed = currentVal !== val;
+    currentVal = val;
+    labelEl.textContent = options.find((o) => o.value === currentVal)?.label || currentVal;
+    setOpen(false);
+    renderOptions();
+    if (focusTrigger) trigger.focus();
+    if (changed) onChange(currentVal);
+  };
+
   const trigger = h("button", {
     type: "button",
     class: "custom-select-trigger",
+    "aria-haspopup": "listbox",
+    "aria-expanded": "false",
+    "aria-controls": menuId,
+    "aria-label": ariaLabel,
     onclick: (e) => {
       e.stopPropagation();
-      const isOpen = container.classList.contains("open");
-      document.querySelectorAll(".custom-select.open").forEach((el) => el.classList.remove("open"));
-      if (!isOpen) container.classList.add("open");
+      const willOpen = !container.classList.contains("open");
+      setOpen(willOpen);
+      if (willOpen) {
+        const selectedEl = optionEls.find((el) => el.dataset.value === String(currentVal)) || optionEls[0];
+        selectedEl?.focus();
+      }
+    },
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setOpen(true);
+        const idx = Math.max(0, options.findIndex((o) => o.value === currentVal));
+        optionEls[idx]?.focus();
+      }
     },
   },
     labelEl,
     h("svg", { class: "i chevron" }, h("use", { href: "#i-chevron-down" })),
   );
 
-  const menu = h("div", { class: "custom-select-menu" });
+  const menu = h("div", { id: menuId, class: "custom-select-menu", role: "listbox", "aria-label": ariaLabel });
 
   const renderOptions = () => {
-    menu.replaceChildren(...options.map((opt) =>
-      h("div", {
-        class: "custom-select-option" + (opt.value === currentVal ? " selected" : ""),
+    optionEls = options.map((opt, idx) => {
+      const selected = opt.value === currentVal;
+      const optEl = h("div", {
+        class: "custom-select-option" + (selected ? " selected" : ""),
+        role: "option",
+        tabindex: "-1",
+        "aria-selected": selected ? "true" : "false",
+        "data-value": String(opt.value),
         onclick: (e) => {
           e.stopPropagation();
-          currentVal = opt.value;
-          labelEl.textContent = opt.label;
-          container.classList.remove("open");
-          renderOptions();
-          onChange(currentVal);
+          selectValue(opt.value, true);
         },
-      }, opt.label),
-    ));
+        onkeydown: (e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            optionEls[(idx + 1) % optionEls.length]?.focus();
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            optionEls[(idx - 1 + optionEls.length) % optionEls.length]?.focus();
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            optionEls[0]?.focus();
+          } else if (e.key === "End") {
+            e.preventDefault();
+            optionEls[optionEls.length - 1]?.focus();
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectValue(opt.value, true);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            setOpen(false);
+            trigger.focus();
+          }
+        },
+      }, opt.label);
+      return optEl;
+    });
+    menu.replaceChildren(...optionEls);
   };
   renderOptions();
 
   container.append(trigger, menu);
-
-  // Click outside listener
-  const onDocClick = (e) => {
-    if (!container.contains(e.target)) container.classList.remove("open");
-  };
-  document.addEventListener("click", onDocClick);
 
   return {
     el: container,
@@ -143,6 +228,73 @@ export const createCustomSelect = ({ options, value, onChange }) => {
     getValue: () => currentVal,
   };
 };
+
+// ── Native Modal Dialog Helpers ─────────────────────────────────────
+export const attachDialogLightDismiss = (dialog) => {
+  if (!dialog) return;
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    dialog.addEventListener("click", (e) => {
+      if (e.target === dialog) dialog.close("dismiss");
+    });
+  }
+  dialog.addEventListener("close", () => {
+    // Скидання returnValue після завершення закриття, щоб наступне відкриття було чистим
+    queueMicrotask(() => { dialog.returnValue = ""; });
+  });
+};
+
+export const confirmDialog = ({
+  title = "Підтвердження",
+  message = "",
+  confirmText = "Підтвердити",
+  cancelText = "Скасувати",
+  danger = false,
+} = {}) => new Promise((resolve) => {
+  const titleId = `dlg-title-${Math.random().toString(36).slice(2, 8)}`;
+  let settled = false;
+  const finish = (val) => {
+    if (settled) return;
+    settled = true;
+    resolve(val);
+  };
+
+  const cancelBtn = h("button", {
+    type: "button",
+    class: "btn btn-ghost",
+    ...(danger ? { autofocus: true } : {}),
+    onclick: () => dlg.close("cancel"),
+  }, cancelText);
+
+  const okBtn = h("button", {
+    type: "button",
+    class: `btn ${danger ? "btn-danger" : "btn-primary"}`,
+    ...(!danger ? { autofocus: true } : {}),
+    onclick: () => dlg.close("confirm"),
+  }, confirmText);
+
+  const dlg = h("dialog", {
+    class: "modal confirm-dialog",
+    closedby: "any",
+    "aria-labelledby": titleId,
+  },
+    h("div", { class: "modal-h" },
+      h("h2", { id: titleId }, title),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Закрити", onclick: () => dlg.close("cancel") }, "×"),
+    ),
+    h("div", { class: "confirm-dialog-body" }, h("p", {}, message)),
+    h("div", { class: "confirm-dialog-actions" }, cancelBtn, okBtn),
+  );
+
+  attachDialogLightDismiss(dlg);
+  dlg.addEventListener("close", () => {
+    const confirmed = dlg.returnValue === "confirm";
+    dlg.remove();
+    finish(confirmed);
+  });
+
+  document.body.append(dlg);
+  dlg.showModal();
+});
 
 // ── Loved tracks local cache ─────────────────────────────────────────
 const LS_LOVED = "scrobble-deck:loved-tracks";
@@ -161,7 +313,8 @@ export const setTrackLoved = (artist, title, loved) => {
   writeJSON(LS_LOVED, [...lovedSet]);
 };
 
-export const syncLovedTracks = (tracks) => {
+export const syncLovedTracks = (tracks, replace = false) => {
+  if (replace) lovedSet.clear();
   for (const t of tracks) {
     if (t.artist && t.title) lovedSet.add(key(t.artist, t.title));
   }
@@ -170,24 +323,59 @@ export const syncLovedTracks = (tracks) => {
 
 // ── Artist & Track image resolution ──────────────────────────────────
 // Last.fm публічний API не повертає фото виконавців і часто не дає обкладинку в getTopTracks / getLovedTracks.
-// Кешуємо знайдені URL у localStorage на 14 днів.
+// Кешуємо знайдені URL у localStorage на 14 днів з LRU-обмеженням розміру.
 const LS_ART = "scrobble-deck:artist-img-v2";
 const LS_TRK = "scrobble-deck:track-img-v2";
 const IMG_TTL = 14 * 24 * 3600 * 1000;
+const MAX_IMG_CACHE = 350;
+
+export const pruneTimedStore = (store, ttl = IMG_TTL, maxEntries = MAX_IMG_CACHE, now = Date.now()) => {
+  const entries = Object.entries(store).filter(([, v]) => v && typeof v === "object" && now - v.ts < ttl);
+  if (entries.length > maxEntries) {
+    entries.sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0));
+    entries.length = maxEntries;
+  }
+  return Object.fromEntries(entries);
+};
 
 const loadStore = (k) => {
-  try { return JSON.parse(localStorage.getItem(k) ?? "{}"); } catch { return {}; }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(k) ?? "{}");
+    return parsed && typeof parsed === "object" ? pruneTimedStore(parsed) : {};
+  } catch { return {}; }
 };
 const saveStore = (k, store) => {
-  try { localStorage.setItem(k, JSON.stringify(store)); } catch { /* квота */ }
+  try {
+    const pruned = pruneTimedStore(store);
+    localStorage.setItem(k, JSON.stringify(pruned));
+    return pruned;
+  } catch { /* квота */ return store; }
 };
 
-const artStore = loadStore(LS_ART);
-const trkStore = loadStore(LS_TRK);
+let artStore = loadStore(LS_ART);
+let trkStore = loadStore(LS_TRK);
 const inflightArt = new Map();
 const inflightTrk = new Map();
 
-const MB_UA = "ScrobbleDeck/1.0 (personal-use)";
+// Обмежувач паралельних запитів до зовнішніх API обкладинок
+const createSemaphore = (limit = 4) => {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= limit || !queue.length) return;
+    active++;
+    const { fn, resolve, reject } = queue.shift();
+    Promise.resolve().then(fn).then(resolve, reject).finally(() => {
+      active--;
+      next();
+    });
+  };
+  return (fn) => new Promise((resolve, reject) => {
+    queue.push({ fn, resolve, reject });
+    next();
+  });
+};
+const withImgLimit = createSemaphore(4);
 
 async function resolveArtistImg(name, mbid) {
   // 1. TheAudioDB
@@ -195,29 +383,34 @@ async function resolveArtistImg(name, mbid) {
     const res = await fetch(
       `https://www.theaudiodb.com/api/v1/json/2/search.php?s=${encodeURIComponent(name)}`
     );
-    const data = await res.json();
-    const url = data?.artists?.[0]?.strArtistThumb;
-    if (url) return url;
+    if (res.ok) {
+      const data = await res.json();
+      const url = data?.artists?.[0]?.strArtistThumb;
+      if (url) return url;
+    }
   } catch { /* далі */ }
 
   // 2. MusicBrainz → Wikidata → Wikimedia Commons
   if (mbid) {
     try {
       const mbRes = await fetch(
-        `https://musicbrainz.org/ws/2/artist/${mbid}?inc=url-rels&fmt=json`,
-        { headers: { "User-Agent": MB_UA } }
+        `https://musicbrainz.org/ws/2/artist/${mbid}?inc=url-rels&fmt=json`
       );
-      const mbData = await mbRes.json();
-      const wdRel = mbData.relations?.find((r) => r.type === "wikidata");
-      if (wdRel) {
-        const wdId = wdRel.url.resource.split("/").pop();
-        const wdRes = await fetch(
-          `https://www.wikidata.org/w/api.php?action=wbgetclaims&entity=${wdId}&property=P18&format=json&origin=*`
-        );
-        const wdData = await wdRes.json();
-        const imgName = wdData?.claims?.P18?.[0]?.mainsnak?.datavalue?.value;
-        if (imgName) {
-          return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(imgName)}?width=300`;
+      if (mbRes.ok) {
+        const mbData = await mbRes.json();
+        const wdRel = mbData.relations?.find((r) => r.type === "wikidata");
+        if (wdRel) {
+          const wdId = wdRel.url.resource.split("/").pop();
+          const wdRes = await fetch(
+            `https://www.wikidata.org/w/api.php?action=wbgetclaims&entity=${wdId}&property=P18&format=json&origin=*`
+          );
+          if (wdRes.ok) {
+            const wdData = await wdRes.json();
+            const imgName = wdData?.claims?.P18?.[0]?.mainsnak?.datavalue?.value;
+            if (imgName) {
+              return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(imgName)}?width=300`;
+            }
+          }
         }
       }
     } catch { /* далі */ }
@@ -228,9 +421,11 @@ async function resolveArtistImg(name, mbid) {
     const res = await fetch(
       `https://itunes.apple.com/search?term=${encodeURIComponent(name)}&entity=album&limit=1`
     );
-    const data = await res.json();
-    const art = data?.results?.[0]?.artworkUrl100;
-    if (art) return art.replace("100x100bb", "300x300bb");
+    if (res.ok) {
+      const data = await res.json();
+      const art = data?.results?.[0]?.artworkUrl100;
+      if (art) return art.replace("100x100bb", "300x300bb");
+    }
   } catch { /* далі */ }
 
   return null;
@@ -243,9 +438,9 @@ export const getArtistImage = async (name, mbid = "") => {
   if (cached && Date.now() - cached.ts < IMG_TTL) return cached.url;
   if (inflightArt.has(k)) return inflightArt.get(k);
 
-  const p = resolveArtistImg(name, mbid).then((url) => {
+  const p = withImgLimit(() => resolveArtistImg(name, mbid)).then((url) => {
     artStore[k] = { url, ts: Date.now() };
-    saveStore(LS_ART, artStore);
+    artStore = saveStore(LS_ART, artStore);
     inflightArt.delete(k);
     return url;
   });
@@ -269,9 +464,11 @@ async function resolveTrackImg(artist, title, lfmFn) {
     const res = await fetch(
       `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=1`
     );
-    const data = await res.json();
-    const art = data?.results?.[0]?.artworkUrl100;
-    if (art) return art.replace("100x100bb", "300x300bb");
+    if (res.ok) {
+      const data = await res.json();
+      const art = data?.results?.[0]?.artworkUrl100;
+      if (art) return art.replace("100x100bb", "300x300bb");
+    }
   } catch { /* далі */ }
 
   return null;
@@ -284,9 +481,9 @@ export const getTrackImage = async (artist, title, lfmFn) => {
   if (cached && Date.now() - cached.ts < IMG_TTL) return cached.url;
   if (inflightTrk.has(k)) return inflightTrk.get(k);
 
-  const p = resolveTrackImg(artist, title, lfmFn).then((url) => {
+  const p = withImgLimit(() => resolveTrackImg(artist, title, lfmFn)).then((url) => {
     trkStore[k] = { url, ts: Date.now() };
-    saveStore(LS_TRK, trkStore);
+    trkStore = saveStore(LS_TRK, trkStore);
     inflightTrk.delete(k);
     return url;
   });

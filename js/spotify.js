@@ -87,10 +87,13 @@ export const startSpotifyAuth = async () => {
   }
 
   const verifier = generateRandomString(64);
+  const state = generateRandomString(32);
   const challenge = base64UrlEncode(await sha256(verifier));
 
   sessionStorage.setItem("spotify:verifier", verifier);
   localStorage.setItem("spotify:verifier", verifier);
+  sessionStorage.setItem("spotify:state", state);
+  localStorage.setItem("spotify:state", state);
 
   const params = new URLSearchParams({
     client_id: cfg.clientId,
@@ -99,13 +102,21 @@ export const startSpotifyAuth = async () => {
     scope: SPOTIFY_SCOPES,
     code_challenge_method: "S256",
     code_challenge: challenge,
+    state,
     show_dialog: "true",
   });
 
   location.href = `${SPOTIFY_AUTH_ENDPOINT}?${params.toString()}`;
 };
 
-export const handleSpotifyCallback = async (code) => {
+export const handleSpotifyCallback = async (code, returnedState = null) => {
+  const expectedState = sessionStorage.getItem("spotify:state") || localStorage.getItem("spotify:state");
+  if (expectedState && returnedState !== expectedState) {
+    sessionStorage.removeItem("spotify:state");
+    localStorage.removeItem("spotify:state");
+    throw new Error("Помилка безпеки OAuth (state не співпадає). Спробуйте авторизуватися ще раз.");
+  }
+
   const verifier = sessionStorage.getItem("spotify:verifier") || localStorage.getItem("spotify:verifier");
   if (!verifier) {
     throw new Error("Не знайдено verifier для завершення PKCE-авторизації Spotify");
@@ -137,6 +148,8 @@ export const handleSpotifyCallback = async (code) => {
 
   sessionStorage.removeItem("spotify:verifier");
   localStorage.removeItem("spotify:verifier");
+  sessionStorage.removeItem("spotify:state");
+  localStorage.removeItem("spotify:state");
 
   const accessToken = data.access_token;
   const refreshToken = data.refresh_token || cfg.refreshToken;
@@ -182,6 +195,8 @@ export const handleSpotifyCallback = async (code) => {
 export const disconnectSpotify = () => {
   sessionStorage.removeItem("spotify:verifier");
   localStorage.removeItem("spotify:verifier");
+  sessionStorage.removeItem("spotify:state");
+  localStorage.removeItem("spotify:state");
   saveSpotifyConfig({
     accessToken: "",
     refreshToken: "",
@@ -296,11 +311,12 @@ export const getSpotifyPlaylistTracks = async (playlistId) => {
   const parseItems = (items) => {
     if (!Array.isArray(items)) return;
     for (const item of items) {
-      if (!item?.track || item.track.is_local) continue;
-      const t = item.track;
+      const t = item?.track || item?.item;
+      if (!t || t.is_local || t.type === "episode") continue;
       const artist = t.artists?.map((a) => a.name).join(", ") || "Невідомий";
       tracks.push({
         artist,
+        primaryArtist: t.artists?.[0]?.name || artist,
         title: t.name || "",
         img: t.album?.images?.[0]?.url || t.album?.images?.[1]?.url || null,
         duration: t.duration_ms ? Math.round(t.duration_ms / 1000) : null,
@@ -311,8 +327,8 @@ export const getSpotifyPlaylistTracks = async (playlistId) => {
     }
   };
 
-  // Спочатку пробуємо сучасний ендпоінт /items
-  let url = `/playlists/${encodeURIComponent(playlistId)}/items?limit=100`;
+  // Використовуємо стандартний ендпоінт /tracks, з резервом на /items
+  let url = `/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`;
   try {
     while (url) {
       const data = await spotifyFetch(url);
@@ -320,14 +336,13 @@ export const getSpotifyPlaylistTracks = async (playlistId) => {
       url = data?.next || null;
     }
   } catch (err) {
-    // Резервний перехід на класичний /tracks у разі потреби
     if (!tracks.length) {
-      let legacyUrl = `/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`;
+      let altUrl = `/playlists/${encodeURIComponent(playlistId)}/items?limit=100`;
       try {
-        while (legacyUrl) {
-          const data = await spotifyFetch(legacyUrl);
+        while (altUrl) {
+          const data = await spotifyFetch(altUrl);
           parseItems(data?.items);
-          legacyUrl = data?.next || null;
+          altUrl = data?.next || null;
         }
       } catch {
         throw err;
@@ -387,16 +402,29 @@ export const addTracksToSpotifyPlaylist = async (playlistId, uris = []) => {
 };
 
 export const removeTracksFromSpotifyPlaylist = async (playlistId, uris = []) => {
-  if (!uris.length) return;
+  if (!uris.length) return null;
+  let lastRes = null;
   for (let i = 0; i < uris.length; i += 100) {
     const batch = uris.slice(i, i + 100);
-    await spotifyFetch(`/playlists/${encodeURIComponent(playlistId)}/tracks`, {
+    lastRes = await spotifyFetch(`/playlists/${encodeURIComponent(playlistId)}/tracks`, {
       method: "DELETE",
       body: JSON.stringify({
         tracks: batch.map((uri) => ({ uri })),
       }),
     });
   }
+  return lastRes;
+};
+
+export const removeTrackAtPositionFromSpotifyPlaylist = async (playlistId, uri, position, snapshotId) => {
+  if (!uri || position == null || position < 0) return null;
+  return spotifyFetch(`/playlists/${encodeURIComponent(playlistId)}/tracks`, {
+    method: "DELETE",
+    body: JSON.stringify({
+      tracks: [{ uri, positions: [position] }],
+      ...(snapshotId ? { snapshot_id: snapshotId } : {}),
+    }),
+  });
 };
 
 export const replaceSpotifyPlaylistTracks = async (playlistId, uris = []) => {

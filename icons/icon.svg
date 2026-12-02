@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="LastMusic">
+  <defs>
+    <linearGradient id="lm-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#222226"/>
+      <stop offset="100%" stop-color="#141416"/>
+    </linearGradient>
+    <linearGradient id="lm-accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff4d67"/>
+      <stop offset="100%" stop-color="#d9233b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#lm-bg)"/>
+  <circle cx="256" cy="256" r="176" fill="none" stroke="url(#lm-accent)" stroke-width="18" stroke-opacity="0.24"/>
+  <path d="M312 132v176.5c-11.2-7.8-25.3-12.5-40.5-12.5-36.7 0-66.5 26.4-66.5 59s29.8 59 66.5 59 66.5-26.4 66.5-59V194l76-18v-54l-102 10z" fill="url(#lm-accent)"/>
+  <circle cx="271.5" cy="355" r="24" fill="#18181b"/>
+</svg>

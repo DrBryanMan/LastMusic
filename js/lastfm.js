@@ -159,6 +159,9 @@ const signedCall = async (method, extraParams = {}, includeSk = true) => {
 // ── Config Management (localStorage with config.json auto-migration) ──
 const CONFIG_KEY = "scrobble-deck:config";
 
+const isLocalHost = () =>
+  typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+
 export const loadConfig = async () => {
   let saved = null;
   try {
@@ -168,8 +171,8 @@ export const loadConfig = async () => {
 
   if (saved && (saved.user || saved.lfmKey || saved.sk)) {
     Object.assign(config, saved);
-  } else {
-    // Автоматична міграція з config.json поруч, якщо він існує
+  } else if (isLocalHost()) {
+    // Автоматична міграція з локального config.json тільки на localhost / 127.0.0.1
     try {
       const res = await fetch("config.json");
       if (res.ok) {
@@ -212,14 +215,16 @@ export const saveConfig = async (values = {}) => {
     }));
   } catch {}
 
-  // Якщо локальний server.py все ще запущений, синхронізуємо також туди
-  try {
-    fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config),
-    }).catch(() => {});
-  } catch {}
+  // Якщо локальний server.py запущений на localhost, синхронізуємо також туди
+  if (isLocalHost()) {
+    try {
+      fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(config),
+      }).catch(() => {});
+    } catch {}
+  }
 
   return config;
 };
@@ -234,7 +239,7 @@ export const startAuth = async () => {
   }
   sessionStorage.setItem("scrobble-deck:pendingToken", data.token);
   return {
-    url: `http://www.last.fm/api/auth/?api_key=${encodeURIComponent(config.lfmKey)}&token=${encodeURIComponent(data.token)}`,
+    url: `https://www.last.fm/api/auth/?api_key=${encodeURIComponent(config.lfmKey)}&token=${encodeURIComponent(data.token)}`,
   };
 };
 
@@ -289,11 +294,12 @@ export const unloveTrack = async (artist, track) => {
 
 // ── Last.fm (читання напряму з браузера) ────────────────────────────
 export const lfm = async (method, params = {}) => {
+  if (!config.lfmKey) throw new Error("Last.fm API Key не налаштовано");
   const url = new URL("https://ws.audioscrobbler.com/2.0/");
   url.search = new URLSearchParams({
     method,
     api_key: config.lfmKey,
-    user: config.user,
+    ...(config.user ? { user: config.user } : {}),
     format: "json",
     ...params,
   });

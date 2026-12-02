@@ -1,10 +1,11 @@
 import {
-  $, h, fmt, asArray, cover, toast, icon, shuffle,
-  getArtistImage, trackCoverEl, artistHref, key,
+  h, fmt, asArray, cover, toast, icon, shuffle,
+  getArtistImage, key,
 } from "./utils.js";
 import { config, lfm } from "./lastfm.js";
 import { playList } from "./player.js";
-import { openAddToPlaylistModal, createAddPlBtn } from "./playlists.js";
+import { createAddPlBtn } from "./playlists.js";
+import { createTrackRow, playAlbum } from "./ui-shared.js";
 
 const stripBio = (html = "") => {
   const clean = html.replace(/<a\b[^>]*>.*?<\/a>/gi, "").replace(/<[^>]+>/g, "").trim();
@@ -57,7 +58,7 @@ export const mountArtistView = (container, artistName) => {
 
   // ── Functions ────────────────────────────────────────────────────────
   const renderHero = (artist, userScrobbles, userTrackCount) => {
-    document.title = `${artist.name} — Scrobble Deck`;
+    document.title = `${artist.name} — LastMusic`;
 
     const avatarWrap = h("div", { class: "artist-avatar ph" }, icon("note"));
     getArtistImage(artist.name, artist.mbid).then((url) => {
@@ -129,48 +130,19 @@ export const mountArtistView = (container, artistName) => {
     const max = Math.max(...list.map((t) => (currentTrackTab === "popular" ? t.listeners || t.plays : t.userPlays || t.plays) || 1), 1);
 
     tracksUl.replaceChildren(...list.map((t, i) => {
-      const play = () => playList(list, i);
-      const thumbEl = trackCoverEl(t, "thumb", lfm);
-
-      const metric = currentTrackTab === "popular"
-        ? (t.userPlays > 0 ? `♪ Моїх: ${fmt.format(t.userPlays)} · ${fmt.format(t.plays)}` : `${fmt.format(t.plays)} скроблів`)
-        : `${fmt.format(t.userPlays || t.plays)} моїх скроблів`;
-
-      const val = currentTrackTab === "popular" ? (t.listeners || t.plays) : (t.userPlays || t.plays);
-      const fraction = val / max;
-
-      const tagEl = h("span", { class: "tag" }, metric);
-
-      if (currentTrackTab === "popular" && t.userPlays === undefined && i < 15 && config.user) {
-        lfm("track.getInfo", { artist: t.artist, track: t.title, username: config.user, autocorrect: 1 })
-          .then((res) => {
-            const up = Number(res?.track?.userplaycount || 0);
-            t.userPlays = up;
-            if (up > 0) {
-              tagEl.textContent = `♪ Моїх: ${fmt.format(up)} · ${fmt.format(t.plays)}`;
-              tagEl.style.color = "var(--accent)";
-            }
-          })
-          .catch(() => {});
+      const displayPlays = currentTrackTab === "popular" ? (t.listeners || t.plays) : (t.userPlays || t.plays);
+      const row = createTrackRow({ ...t, plays: displayPlays }, i, list, {
+        maxPlays: max,
+        createPlaylistBtn: createAddPlBtn,
+      });
+      const tagEl = row.querySelector(".tag");
+      if (tagEl) {
+        tagEl.textContent = currentTrackTab === "popular"
+          ? (t.userPlays > 0 ? `♪ Моїх: ${fmt.format(t.userPlays)} · ${fmt.format(t.plays)}` : `${fmt.format(t.plays)} скроблів`)
+          : `${fmt.format(t.userPlays || t.plays)} моїх скроблів`;
+        if (t.userPlays > 0 && currentTrackTab === "popular") tagEl.style.color = "var(--accent)";
       }
-
-      const addPlBtn = createAddPlBtn(t);
-
-      return h("li", {
-        class: "row", tabindex: 0, role: "button",
-        "data-key": key(t.artist, t.title),
-        onclick: play,
-        onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); play(); } },
-      },
-        thumbEl,
-        h("div", { class: "meta" },
-          h("b", {}, t.title),
-          h("span", {}, t.artist),
-        ),
-        tagEl,
-        addPlBtn,
-        h("i", { class: "bar", style: `--w:${(fraction * 100).toFixed(1)}%` }),
-      );
+      return row;
     }));
   };
 
@@ -182,31 +154,28 @@ export const mountArtistView = (container, artistName) => {
     }
     const grid = h("div", { class: "grid-top", style: "grid-template-columns:repeat(auto-fill,minmax(120px,1fr));" });
     grid.append(...albums.map((a) => {
-      const playAlbum = async () => {
-        try {
-          toast(`Завантаження альбому «${a.title}»…`);
-          const info = await lfm("album.getInfo", { artist: a.artist, album: a.title, autocorrect: 1 });
-          const albumTracks = asArray(info?.album?.tracks?.track).map((t) => ({
-            artist: a.artist,
-            title: t.name,
-            img: a.img,
-          }));
-          playList(albumTracks.length ? albumTracks : [{ artist: a.artist, title: a.title, img: a.img }], 0);
-        } catch {
-          playList([{ artist: a.artist, title: a.title, img: a.img }], 0);
-        }
-      };
-
+      const albHref = `#/album?artist=${encodeURIComponent(a.artist)}&name=${encodeURIComponent(a.title)}`;
       const imgEl = a.img
         ? h("img", { class: "grid-card-img", src: a.img, alt: a.title, loading: "lazy" })
         : h("div", { class: "grid-card-ph" }, icon("note"));
 
       return h("div", {
-        class: "grid-card", tabindex: 0, role: "button",
-        onclick: playAlbum,
-        onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playAlbum(); } },
+        class: "grid-card",
+        onclick: () => { location.hash = albHref; },
       },
-        imgEl,
+        h("div", { style: "position:relative;" },
+          imgEl,
+          h("button", {
+            type: "button",
+            class: "playlist-card-play-btn",
+            title: "Слухати альбом",
+            "aria-label": `Слухати «${a.title}»`,
+            onclick: (e) => {
+              e.stopPropagation();
+              playAlbum(a.artist, a.title, a.img);
+            },
+          }, icon("play")),
+        ),
         h("div", { class: "grid-card-info" },
           h("b", { title: a.title }, a.title),
           h("span", {}, `${fmt.format(a.plays)} скроблів`),

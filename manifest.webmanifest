@@ -1,0 +1,19 @@
+{
+  "name": "LastMusic",
+  "short_name": "LastMusic",
+  "description": "Гібридний музичний плеєр із Last.fm скроблінгом, текстами пісень, плейлистами та Spotify-інтеграцією.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#181818",
+  "theme_color": "#181818",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

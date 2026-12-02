@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#181818" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ececec" media="(prefers-color-scheme: light)">
 <meta name="mobile-web-app-capable" content="yes">
@@ -10,6 +11,16 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>LastMusic</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+<script>
+try {
+  var _s = JSON.parse(localStorage.getItem("scrobble-deck:player-settings") || "{}");
+  if (_s.theme === "light" || _s.theme === "dark") {
+    document.querySelector('meta[name="color-scheme"]').setAttribute("content", _s.theme);
+  }
+} catch (e) {}
+</script>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -46,6 +57,15 @@
   <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5z"/></symbol>
   <symbol id="i-spotify" viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.586 14.424c-.18.295-.563.387-.857.207-2.35-1.434-5.308-1.758-8.793-.963-.335.077-.67-.133-.746-.469-.077-.334.132-.67.467-.747 3.808-.871 7.077-.496 9.721 1.117.295.18.388.563.208.855zm1.226-2.724c-.226.367-.706.482-1.072.257-2.687-1.652-6.785-2.131-9.965-1.166-.413.127-.849-.106-.974-.517-.125-.413.108-.849.52-.974 3.632-1.102 8.147-.568 11.234 1.328.366.226.481.707.257 1.072zm.105-2.836C14.692 8.95 9.375 8.775 6.297 9.71c-.493.15-1.016-.129-1.164-.623-.15-.495.13-1.016.624-1.165 3.532-1.073 9.404-.866 13.115 1.337.445.264.59.838.327 1.282-.264.443-.838.59-1.282.324z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
+  <symbol id="i-queue-next" viewBox="0 0 24 24"><path d="M3 6h14v2H3zm0 4h14v2H3zm0 4h10v2H3zm13 0v6l5-3z"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></symbol>
+  <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M21 6H3v2h18V6zm0 4H3v2h18v-2zm-8 4H3v2h10v-2zm8 0h-6v6l5.5-3.27z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5v3m0 14v3M4.22 4.22l2.12 2.12m11.32 11.32 2.12 2.12M2 12h3m14 0h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></symbol>
+  <symbol id="i-theme-auto" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18V4a8 8 0 0 1 0 16z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z"/></symbol>
+  <symbol id="i-versions" viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-5 12V6l5 4-5 4z"/></symbol>
 </svg>
 
 <div class="layout">
@@ -56,10 +76,16 @@
       <a href="#/loved" class="nav-link" data-route="loved">Улюблені</a>
       <a href="#/playlists" class="nav-link" data-route="playlists">Плейлисти</a>
       <a href="#/library" class="nav-link" data-route="library">Бібліотека</a>
+      <a href="#/stats" class="nav-link" data-route="stats">Аналітика</a>
     </nav>
+    <form class="appbar-search" id="global-search-form" role="search">
+      <svg class="i"><use href="#i-search"/></svg>
+      <input type="search" id="global-search-input" placeholder="Пошук (/)" aria-label="Пошук треків, артистів, альбомів">
+    </form>
     <div class="appbar-end">
       <button class="chip" id="scrobble-chip" title="Налаштування скроблінгу"><span class="chip-text">Скроблінг вимкнено</span></button>
       <a class="who" id="who" href="#" target="_blank" rel="noopener" title="Профіль на Last.fm" hidden></a>
+      <button class="btn icon" id="theme-toggle-btn" aria-label="Перемкнути тему" title="Тема: Системна"><svg class="i"><use href="#i-theme-auto"/></svg></button>
       <button class="btn icon" id="open-settings" aria-label="Налаштування" title="Налаштування"><svg class="i"><use href="#i-settings"/></svg></button>
     </div>
   </header>
@@ -122,12 +148,22 @@
               <span class="time" id="time-dur">0:00</span>
             </div>
             <div class="controls-row">
+              <button type="button" class="btn icon" id="shuffle-btn" aria-label="Перемішати чергу" title="Перемішати (S)" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button>
               <button class="btn icon" id="prev" aria-label="Попередній"><svg class="i"><use href="#i-prev"/></svg></button>
               <button class="btn icon accent" id="toggle" aria-label="Пауза / грати"><svg class="i"><use id="toggle-icon" href="#i-play"/></svg></button>
               <button class="btn icon" id="next" aria-label="Наступний"><svg class="i"><use href="#i-next"/></svg></button>
+              <button type="button" class="btn icon" id="repeat-btn" aria-label="Повтор" title="Повтор (R)" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg></button>
               <span class="status" id="status">Обери трек зі списку</span>
+              <div class="player-extra-btns">
+                <button type="button" class="btn icon" id="versions-btn" aria-label="Інша версія треку" title="Інша версія YouTube Music"><svg class="i"><use href="#i-versions"/></svg></button>
+                <button type="button" class="btn icon" id="lyrics-btn" aria-label="Текст пісні" title="Текст пісні (T)"><svg class="i"><use href="#i-lyrics"/></svg></button>
+                <button type="button" class="btn icon queue-toggle-btn" id="queue-btn" aria-label="Черга відтворення" title="Черга відтворення (Q)">
+                  <svg class="i"><use href="#i-list"/></svg>
+                  <span class="queue-badge" id="queue-count-badge" hidden></span>
+                </button>
+              </div>
               <div class="vol-wrap">
-                <button type="button" class="btn icon" id="mute-btn" aria-label="Звук" title="Вимкнути / увімкнути звук"><svg class="i"><use id="vol-icon" href="#i-volume"/></svg></button>
+                <button type="button" class="btn icon" id="mute-btn" aria-label="Звук" title="Вимкнути / увімкнути звук (M)"><svg class="i"><use id="vol-icon" href="#i-volume"/></svg></button>
                 <input type="range" class="slider vol-slider" id="vol-bar" min="0" max="1" step="0.01" value="1" aria-label="Гучність">
               </div>
             </div>
@@ -194,6 +230,7 @@
   </div>
   <div class="mini-player-controls">
     <span class="mini-time" id="mini-time">0:00 / 0:00</span>
+    <button type="button" class="btn icon" id="mini-queue-btn" aria-label="Черга відтворення" title="Черга відтворення"><svg class="i"><use href="#i-list"/></svg></button>
     <button class="btn icon" id="mini-add-pl" aria-label="Додати в плейлист" title="Додати в плейлист"><svg class="i"><use href="#i-playlist-add"/></svg></button>
     <button class="btn icon" id="mini-prev" aria-label="Попередній"><svg class="i"><use href="#i-prev"/></svg></button>
     <button class="btn icon accent" id="mini-toggle" aria-label="Пауза / грати"><svg class="i"><use id="mini-toggle-icon" href="#i-play"/></svg></button>
@@ -208,9 +245,9 @@
     <svg class="i"><use href="#i-note"/></svg>
     <span>Головна</span>
   </a>
-  <a href="#/loved" class="mobile-nav-link" data-route="loved">
-    <svg class="i"><use href="#i-heart"/></svg>
-    <span>Улюблені</span>
+  <a href="#/search" class="mobile-nav-link" data-route="search">
+    <svg class="i"><use href="#i-search"/></svg>
+    <span>Пошук</span>
   </a>
   <a href="#/playlists" class="mobile-nav-link" data-route="playlists">
     <svg class="i"><use href="#i-playlist"/></svg>
@@ -220,6 +257,10 @@
     <svg class="i"><use href="#i-library"/></svg>
     <span>Бібліотека</span>
   </a>
+  <a href="#/stats" class="mobile-nav-link" data-route="stats">
+    <svg class="i"><use href="#i-chart"/></svg>
+    <span>Аналітика</span>
+  </a>
   <button type="button" class="mobile-nav-link" id="mobile-nav-settings" aria-label="Налаштування">
     <svg class="i"><use href="#i-settings"/></svg>
     <span>Опції</span>
@@ -227,15 +268,15 @@
 </nav>
 
 <!-- ── Settings Dialog ──────────────────────────────────────────────── -->
-<dialog id="settings">
+<dialog id="settings" closedby="any" aria-labelledby="settings-title">
   <form method="dialog" id="settings-form">
-    <h3>Налаштування</h3>
+    <h3 id="settings-title">Налаштування</h3>
 
     <label>Ім'я користувача Last.fm
-      <input name="user" autocomplete="off" required>
+      <input name="user" autocomplete="off">
     </label>
     <label>Last.fm API key
-      <input name="lfmKey" autocomplete="off" required>
+      <input name="lfmKey" autocomplete="off">
     </label>
     <label>Last.fm Shared secret
       <input name="lfmSecret" type="password" autocomplete="off">
@@ -248,6 +289,31 @@
         <button type="button" class="btn sm" id="auth-start">Авторизувати</button>
         <button type="button" class="btn accent sm" id="auth-finish" hidden>Завершити</button>
       </span>
+    </div>
+
+    <div class="auth" style="margin-top:8px;">
+      <span id="pending-scrobbles-info" style="font-size:12px;color:var(--text-2);">Черга порожня</span>
+      <button type="button" class="btn sm" id="flush-scrobbles-btn" hidden>Відправити зараз</button>
+    </div>
+
+    <div class="settings-divider" style="height:1px;background:var(--stroke);margin:16px 0;"></div>
+
+    <div class="settings-section">
+      <h4 style="margin:0 0 8px;font-size:15px;font-weight:600;">Оформлення та плеєр</h4>
+      <label>Тема інтерфейсу
+        <select name="theme" style="width:100%;margin-top:4px;padding:8px;border-radius:var(--radius-s);border:1px solid var(--stroke);background:var(--subtle);color:var(--text);">
+          <option value="system">Системна (як в ОС)</option>
+          <option value="dark">Темна</option>
+          <option value="light">Світла</option>
+        </select>
+      </label>
+      <label style="margin-top:8px;">Поріг скроблінгу (% тривалості, від 25% до 90%)
+        <input name="scrobblePercent" type="number" min="25" max="90" value="50">
+      </label>
+      <label style="margin-top:8px;">Власний інстанс Piped API (для хмарного режиму)
+        <input name="customPipedUrl" type="url" placeholder="https://pipedapi.example.com" autocomplete="off">
+      </label>
+      <p class="hint" style="margin-top:6px;">Клавіші: <b>Space</b> пауза · <b>←/→</b> ±5с · <b>Shift+←/→</b> трек · <b>Q</b> черга · <b>T</b> текст · <b>S</b> мікс · <b>R</b> повтор · <b>/</b> пошук</p>
     </div>
 
     <div class="settings-divider" style="height:1px;background:var(--stroke);margin:16px 0;"></div>
@@ -277,9 +343,12 @@
       </div>
     </div>
 
-    <div style="display:flex;gap:8px;margin-top:6px;align-items:center;justify-content:flex-start;">
+    <div style="display:flex;gap:8px;margin-top:10px;align-items:center;justify-content:flex-start;flex-wrap:wrap;">
       <button type="button" class="btn sm" id="export-config" title="Зберегти резервну копію конфігурації у файл"><svg class="i"><use href="#i-external"/></svg> Експорт</button>
       <button type="button" class="btn sm" id="import-config" title="Завантажити налаштування з файлу"><svg class="i"><use href="#i-refresh"/></svg> Імпорт</button>
+      <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12px;color:var(--text-2);cursor:pointer;">
+        <input type="checkbox" id="export-include-secrets" style="width:auto;margin:0;"> Включити ключі API
+      </label>
       <input type="file" id="import-file" accept=".json" style="display:none">
     </div>
 

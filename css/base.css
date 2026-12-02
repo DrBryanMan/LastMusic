@@ -1,4 +1,4 @@
-/* Scrobble Deck — Base tokens, reset & typography */
+/* LastMusic — Base tokens, reset & typography */
 :root {
   color-scheme: light dark;
   --bg: light-dark(#ececec, #181818);
@@ -49,3 +49,7 @@ svg.i { width: 16px; height: 16px; fill: currentColor; flex: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Явне перемикання світлої / темної теми через meta[name="color-scheme"] */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }

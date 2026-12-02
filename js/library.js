@@ -1,10 +1,11 @@
 import {
   $, h, fmt, ago, asArray, toast, icon, getArtistImage, trackCoverEl, artistHref, key,
-  createCustomSelect, isTrackLoved, setTrackLoved,
+  createCustomSelect, isTrackLoved,
 } from "./utils.js";
-import { config, lfm, lfmSearch, loveTrack, unloveTrack, normalize, TOP } from "./lastfm.js";
+import { config, lfm, lfmSearch, normalize, TOP } from "./lastfm.js";
 import { playList } from "./player.js";
-import { openAddToPlaylistModal, createAddPlBtn } from "./playlists.js";
+import { createAddPlBtn } from "./playlists.js";
+import { createTrackRow, playAlbum, toggleLoveTrack, renderPagination as buildPagination } from "./ui-shared.js";
 
 const PAGE_SIZE = 48;
 
@@ -130,75 +131,24 @@ export const mountLibraryView = (container, initialTab = "recent") => {
   });
   periodSelect.el.style.display = currentTab === "recent" ? "none" : "inline-block";
 
-  const handleToggleLove = async (t, btn, e) => {
-    e.stopPropagation();
-    if (!config.authorized) return toast("Потрібна авторизація Last.fm у налаштуваннях");
-    const loved = isTrackLoved(t.artist, t.title);
-    try {
-      if (loved) {
-        await unloveTrack(t.artist, t.title);
-        setTrackLoved(t.artist, t.title, false);
-        btn.classList.remove("loved");
-        toast(`«${t.title}» видалено з улюблених`);
-      } else {
-        await loveTrack(t.artist, t.title);
-        setTrackLoved(t.artist, t.title, true);
-        btn.classList.add("loved");
-        toast(`«${t.title}» додано в улюблені! ❤️`);
-      }
-    } catch (err) {
-      toast(`Помилка: ${err.message}`);
-    }
-  };
-
   const renderContent = () => {
     if (!items.length) {
       contentBox.replaceChildren(h("p", { class: "empty" }, searchQuery ? "Нічого не знайдено за пошуком" : "Порожньо"));
       return;
     }
 
+    const max = Math.max(1, ...items.map((x) => x.plays || 0));
+
     if (currentTab === "recent" || currentTab === "tracks") {
       if (viewMode === "list") {
         const ul = h("ul", { class: "list" });
-        const max = items[0]?.plays || 1;
-        ul.append(...items.map((t, i) => {
-          const play = () => playList(items, i);
-          const thumbEl = trackCoverEl(t, "thumb", lfm);
-          const loved = isTrackLoved(t.artist, t.title);
-
-          const addPlBtn = createAddPlBtn(t);
-
-          const loveBtn = h("button", {
-            class: "btn icon btn-love" + (loved ? " loved" : ""),
-            title: loved ? "В улюблених (натисни щоб прибрати)" : "Додати в улюблені",
-            onclick: (e) => handleToggleLove(t, loveBtn, e),
-          }, h("svg", { class: "i" }, h("use", { href: "#i-heart" })));
-
-          return h("li", {
-            class: "row", tabindex: 0, role: "button",
-            "data-key": key(t.artist, t.title),
-            onclick: play,
-            onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); play(); } },
-          },
-            thumbEl,
-            h("div", { class: "meta" },
-              h("b", {}, t.title),
-              h("span", {}, h("a", {
-                class: "artist-link",
-                href: artistHref(t.artist),
-                onclick: (e) => e.stopPropagation(),
-              }, t.artist)),
-            ),
-            t.ts ? h("span", { class: "tag" }, ago(t.ts)) : (t.plays ? h("span", { class: "tag" }, `${fmt.format(t.plays)} скроблів`) : null),
-            t.plays && max ? h("i", { class: "bar", style: `--w:${((t.plays / max) * 100).toFixed(1)}%` }) : null,
-            addPlBtn,
-            loveBtn,
-            h("button", {
-              class: "btn icon", "aria-label": "Грати",
-              onclick: (e) => { e.stopPropagation(); play(); },
-            }, icon("play")),
-          );
-        }));
+        ul.append(...items.map((t, i) =>
+          createTrackRow(t, i, items, {
+            isRecent: currentTab === "recent" && !searchQuery.trim(),
+            maxPlays: max,
+            createPlaylistBtn: createAddPlBtn,
+          })
+        ));
         contentBox.replaceChildren(ul);
       } else {
         // Grid view for tracks / scrobbles
@@ -211,18 +161,21 @@ export const mountLibraryView = (container, initialTab = "recent") => {
           const addPlBtn = createAddPlBtn(t, "btn icon sm btn-add-pl");
 
           const loveBtn = h("button", {
+            type: "button",
             class: "btn icon sm btn-love" + (loved ? " loved" : ""),
             title: loved ? "В улюблених" : "Додати в улюблені",
-            onclick: (e) => handleToggleLove(t, loveBtn, e),
-          }, h("svg", { class: "i" }, h("use", { href: "#i-heart" })));
+            onclick: (e) => {
+              e.stopPropagation();
+              toggleLoveTrack(t, loveBtn);
+            },
+          }, h("svg", { class: "i" }, h("use", { href: loved ? "#i-heart" : "#i-heart-outline" })));
 
           return h("div", {
-            class: "grid-track-card", tabindex: 0, role: "button",
+            class: "grid-track-card",
             "data-key": key(t.artist, t.title),
-            onclick: play,
-            onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); play(); } },
+            onclick: (e) => { if (!e.target.closest("a, button")) play(); },
           },
-            h("div", { class: "grid-track-thumb-wrap" },
+            h("button", { type: "button", class: "grid-track-thumb-wrap", "aria-label": `Грати ${t.title}`, onclick: play },
               thumbEl,
               h("div", { class: "grid-track-play-btn" }, icon("play")),
             ),
@@ -231,7 +184,6 @@ export const mountLibraryView = (container, initialTab = "recent") => {
               h("span", {}, h("a", {
                 class: "artist-link",
                 href: artistHref(t.artist),
-                onclick: (e) => e.stopPropagation(),
               }, t.artist)),
             ),
             h("div", { class: "grid-track-bottom" },
@@ -246,7 +198,6 @@ export const mountLibraryView = (container, initialTab = "recent") => {
       // Artists or Albums
       if (viewMode === "list") {
         const ul = h("ul", { class: "list" });
-        const max = items[0]?.plays || 1;
         ul.append(...items.map((item, i) => {
           const rank = (page - 1) * PAGE_SIZE + i + 1;
           if (currentTab === "artists") {
@@ -259,46 +210,45 @@ export const mountLibraryView = (container, initialTab = "recent") => {
               avatarPh.replaceWith(img);
             }).catch(() => {});
 
-            const onRowClick = () => { location.href = artistHref(item.artist); };
             return h("li", {
-              class: "row", tabindex: 0, role: "button",
-              onclick: onRowClick,
-              onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onRowClick(); } },
+              class: "row",
+              onclick: (e) => { if (!e.target.closest("a, button")) location.hash = artistHref(item.artist); },
             },
               h("span", { class: "rank-num" }, `${rank}`),
               avatarPh,
               h("div", { class: "meta" },
-                h("b", {}, h("a", { class: "artist-link", href: artistHref(item.artist), onclick: (e) => e.stopPropagation() }, item.artist)),
+                h("b", {}, h("a", { class: "artist-link", href: artistHref(item.artist) }, item.artist)),
               ),
               item.plays ? h("span", { class: "tag" }, `${fmt.format(item.plays)} скроблів`) : null,
               item.plays && max ? h("i", { class: "bar", style: `--w:${((item.plays / max) * 100).toFixed(1)}%` }) : null,
-              h("button", {
+              h("a", {
                 class: "btn icon",
+                href: artistHref(item.artist),
                 title: "Відкрити виконавця",
-                onclick: (e) => { e.stopPropagation(); location.href = artistHref(item.artist); },
               }, icon("external")),
             );
           } else {
             // albums
+            const albHref = `#/album?artist=${encodeURIComponent(item.artist)}&name=${encodeURIComponent(item.title)}`;
             const coverEl = trackCoverEl({ artist: item.artist, title: item.title, img: item.img }, "thumb", lfm);
-            const playAlbum = () => playList(items.map((x) => ({ artist: x.artist, title: x.title || "" })), i);
+            const runAlbum = () => playAlbum(item.artist, item.title, item.img);
             return h("li", {
-              class: "row", tabindex: 0, role: "button",
-              onclick: playAlbum,
-              onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playAlbum(); } },
+              class: "row",
+              onclick: (e) => { if (!e.target.closest("a, button")) runAlbum(); },
             },
               h("span", { class: "rank-num" }, `${rank}`),
               coverEl,
               h("div", { class: "meta" },
-                h("b", {}, item.title),
-                h("span", {}, h("a", { class: "artist-link", href: artistHref(item.artist), onclick: (e) => e.stopPropagation() }, item.artist)),
+                h("b", {}, h("a", { class: "artist-link", href: albHref }, item.title)),
+                h("span", {}, h("a", { class: "artist-link", href: artistHref(item.artist) }, item.artist)),
               ),
               item.plays ? h("span", { class: "tag" }, `${fmt.format(item.plays)} скроблів`) : null,
               item.plays && max ? h("i", { class: "bar", style: `--w:${((item.plays / max) * 100).toFixed(1)}%` }) : null,
               h("button", {
+                type: "button",
                 class: "btn icon",
                 title: "Слухати альбом",
-                onclick: (e) => { e.stopPropagation(); playAlbum(); },
+                onclick: (e) => { e.stopPropagation(); runAlbum(); },
               }, icon("play")),
             );
           }
@@ -307,14 +257,26 @@ export const mountLibraryView = (container, initialTab = "recent") => {
       } else {
         // Artists or Albums -> Grid
         const grid = h("div", { class: "grid-top" });
-        grid.append(...items.map((item, i) => {
+        grid.append(...items.map((item) => {
+          const albHref = `#/album?artist=${encodeURIComponent(item.artist)}&name=${encodeURIComponent(item.title)}`;
           const onCardClick = () => {
-            if (currentTab === "artists") location.href = artistHref(item.artist);
-            else playList(items.map((x) => ({ artist: x.artist, title: x.title || "" })), i);
+            location.hash = currentTab === "artists" ? artistHref(item.artist) : albHref;
           };
 
           const imgWrap = h("div", { class: "grid-card-ph" }, icon("note"));
           imgWrap.dataset.pending = "1";
+
+          const thumbHolder = currentTab === "albums"
+            ? h("div", { style: "position:relative;" },
+                imgWrap,
+                h("button", {
+                  type: "button",
+                  class: "playlist-card-play-btn",
+                  title: "Слухати альбом",
+                  onclick: (e) => { e.stopPropagation(); playAlbum(item.artist, item.title, item.img); },
+                }, icon("play")),
+              )
+            : imgWrap;
 
           const label = currentTab === "albums"
             ? h("div", { class: "grid-card-info" },
@@ -332,10 +294,9 @@ export const mountLibraryView = (container, initialTab = "recent") => {
               );
 
           const cardEl = h("div", {
-            class: "grid-card", tabindex: 0, role: "button",
-            onclick: onCardClick,
-            onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCardClick(); } },
-          }, imgWrap, label);
+            class: "grid-card",
+            onclick: (e) => { if (!e.target.closest("a, button")) onCardClick(); },
+          }, thumbHolder, label);
 
           if (currentTab === "artists") {
             const tryImg = item.img ? Promise.resolve(item.img) : getArtistImage(item.artist, item.mbid);
@@ -358,35 +319,13 @@ export const mountLibraryView = (container, initialTab = "recent") => {
   };
 
   const renderPagination = () => {
-    if (totalPages <= 1) { paginationEl.replaceChildren(); return; }
-
-    const itemsList = [];
-    const btn = (label, p, disabled = false) => h("button", {
-      class: "btn sm" + (p === page ? " accent" : ""),
-      disabled: disabled || undefined,
-      onclick: () => {
-        if (p !== page) {
-          page = p;
-          loadData();
-          $("#view-sub")?.scrollTo({ top: 0, behavior: "smooth" });
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }
-      },
-    }, label);
-
-    itemsList.push(btn("←", page - 1, page === 1));
-
-    const start = Math.max(1, page - 2);
-    const end = Math.min(totalPages, page + 2);
-    if (start > 1) { itemsList.push(btn("1", 1)); if (start > 2) itemsList.push(h("span", {}, "…")); }
-    for (let p = start; p <= end; p++) itemsList.push(btn(String(p), p));
-    if (end < totalPages) {
-      if (end < totalPages - 1) itemsList.push(h("span", {}, "…"));
-      itemsList.push(btn(String(totalPages), totalPages));
-    }
-
-    itemsList.push(btn("→", page + 1, page === totalPages));
-    paginationEl.replaceChildren(...itemsList);
+    const pager = buildPagination(page, totalPages, (p) => `#/library?tab=${currentTab}&page=${p}`, (nextPage) => {
+      page = nextPage;
+      loadData();
+      $("#view-sub")?.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+    paginationEl.replaceChildren(...(pager ? [pager] : []));
   };
 
   const loadData = async () => {

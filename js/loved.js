@@ -3,14 +3,16 @@ import {
   setTrackLoved, syncLovedTracks,
 } from "./utils.js";
 import { config, lfm, unloveTrack } from "./lastfm.js";
-import { playList, activeKey } from "./player.js";
-import { openAddToPlaylistModal, createAddPlBtn } from "./playlists.js";
+import { playList } from "./player.js";
+import { createAddPlBtn, createPlaylist, addTrackToPlaylist } from "./playlists.js";
+import { createTrackRow, renderPagination } from "./ui-shared.js";
 
 const PAGE_LIMIT = 48;
 let page = 1;
 let totalPages = 1;
 let totalTracks = 0;
 let tracks = [];
+let filterText = "";
 let viewMode = localStorage.getItem("scrobble-deck:loved-view") || "list"; // 'list' | 'grid'
 
 const normalizeLoved = (t) => ({
@@ -23,6 +25,7 @@ const normalizeLoved = (t) => ({
 export const mountLovedView = (container) => {
   page = 1;
   tracks = [];
+  filterText = "";
 
   container.innerHTML = "";
 
@@ -35,33 +38,62 @@ export const mountLovedView = (container) => {
     h("span", { id: "loved-count", style: "font-size:13px;color:var(--text-2);" }, "Завантаження…"),
   );
 
-  const actionsGroup = h("div", { style: "display:flex;align-items:center;gap:10px;margin-left:auto;" });
+  const filterInput = h("input", {
+    type: "search",
+    class: "form-input",
+    placeholder: "Фільтр на сторінці…",
+    "aria-label": "Фільтр улюблених треків",
+    style: "width:180px;padding:4px 10px;font-size:13px;",
+    oninput: (e) => {
+      filterText = e.target.value.toLowerCase().trim();
+      renderContent();
+    },
+  });
+
+  const actionsGroup = h("div", { style: "display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;" });
 
   const viewSwitch = h("div", { class: "view-switch" },
     h("button", {
+      type: "button",
       class: viewMode === "list" ? "active" : "",
       title: "Список",
+      "aria-label": "Список",
       onclick: () => switchView("list"),
     }, h("svg", { class: "i" }, h("use", { href: "#i-list" }))),
     h("button", {
+      type: "button",
       class: viewMode === "grid" ? "active" : "",
       title: "Сітка",
+      "aria-label": "Сітка",
       onclick: () => switchView("grid"),
     }, h("svg", { class: "i" }, h("use", { href: "#i-grid" }))),
   );
 
+  const exportPlBtn = h("button", {
+    type: "button",
+    class: "btn sm",
+    title: "Зберегти поточний список у локальний плейлист",
+    onclick: () => {
+      if (!tracks.length) return;
+      const pl = createPlaylist(`Улюблені (${new Date().toLocaleDateString("uk-UA")})`, "Збережено з Last.fm Loved");
+      tracks.forEach((t) => addTrackToPlaylist(pl.id, t));
+      toast(`Створено плейлист «${pl.title}» (${tracks.length} треків)`);
+    },
+  }, icon("playlist-add"), "У плейлист");
+
   const playAllBtn = h("button", {
+    type: "button",
     class: "btn accent sm",
     onclick: () => tracks.length && playList(tracks, 0),
   }, icon("play"), "Грати всі");
 
-  actionsGroup.append(viewSwitch, playAllBtn);
+  actionsGroup.append(filterInput, viewSwitch, exportPlBtn, playAllBtn);
   header.append(titleGroup, actionsGroup);
 
   const contentBox = h("div", { id: "loved-content-box" });
-  const paginationEl = h("div", { class: "pagination", id: "loved-pagination" });
+  const paginationHost = h("div", { id: "loved-pagination" });
 
-  card.append(header, contentBox, paginationEl);
+  card.append(header, contentBox, paginationHost);
   container.append(card);
 
   const switchView = (mode) => {
@@ -74,7 +106,7 @@ export const mountLovedView = (container) => {
   };
 
   const handleUnlove = async (t, e) => {
-    e.stopPropagation();
+    e?.stopPropagation?.();
     if (!config.authorized) return toast("Потрібна авторизація Last.fm у налаштуваннях");
     try {
       await unloveTrack(t.artist, t.title);
@@ -90,78 +122,52 @@ export const mountLovedView = (container) => {
   };
 
   const renderContent = () => {
-    if (!tracks.length) {
-      contentBox.replaceChildren(h("p", { class: "empty" }, "Улюблених треків не знайдено"));
+    const visible = filterText
+      ? tracks.filter((t) => t.title.toLowerCase().includes(filterText) || t.artist.toLowerCase().includes(filterText))
+      : tracks;
+
+    if (!visible.length) {
+      contentBox.replaceChildren(h("p", { class: "empty" }, filterText ? "За фільтром нічого не знайдено" : "Улюблених треків не знайдено"));
       return;
     }
 
     if (viewMode === "list") {
       const ul = h("ul", { class: "list" });
-      ul.append(...tracks.map((t, i) => {
-        const play = () => playList(tracks, i);
-        const thumbEl = trackCoverEl(t, "thumb", lfm);
-
-        const addPlBtn = createAddPlBtn(t);
-
+      ul.append(...visible.map((t, i) => {
         const unloveBtn = h("button", {
-          class: "btn icon",
+          type: "button",
+          class: "btn icon btn-remove-track",
           title: "Видалити з улюблених",
+          "aria-label": `Видалити «${t.title}» з улюблених`,
           onclick: (e) => handleUnlove(t, e),
-          style: "color:var(--text-3);transition:color .15s;",
-          onmouseenter: (e) => { e.currentTarget.style.color = "#f43f5e"; },
-          onmouseleave: (e) => { e.currentTarget.style.color = "var(--text-3)"; },
-        }, h("svg", { class: "i" }, h("use", { href: "#i-trash" })));
+        }, icon("trash"));
 
-        return h("li", {
-          class: "row", tabindex: 0, role: "button",
-          "data-key": key(t.artist, t.title),
-          onclick: play,
-          onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); play(); } },
-        },
-          thumbEl,
-          h("div", { class: "meta" },
-            h("b", {}, t.title),
-            h("span", {}, h("a", {
-              class: "artist-link",
-              href: artistHref(t.artist),
-              onclick: (e) => e.stopPropagation(),
-            }, t.artist)),
-          ),
-          t.ts && h("span", { class: "tag" }, ago(t.ts)),
-          addPlBtn,
-          unloveBtn,
-          h("button", {
-            class: "btn icon", "aria-label": "Грати",
-            onclick: (e) => { e.stopPropagation(); play(); },
-          }, icon("play")),
-        );
+        return createTrackRow(t, i, visible, {
+          isRecent: true,
+          createPlaylistBtn: createAddPlBtn,
+          extraActions: [unloveBtn],
+        });
       }));
       contentBox.replaceChildren(ul);
     } else {
-      // Grid view
       const grid = h("div", { class: "grid-tracks" });
-      grid.append(...tracks.map((t, i) => {
-        const play = () => playList(tracks, i);
+      grid.append(...visible.map((t, i) => {
+        const play = () => playList(visible, i);
         const thumbEl = trackCoverEl(t, "grid-track-thumb", lfm);
-
         const addPlBtn = createAddPlBtn(t, "btn icon sm btn-add-pl");
-
         const unloveBtn = h("button", {
-          class: "btn icon sm",
+          type: "button",
+          class: "btn icon sm btn-remove-track",
           title: "Видалити з улюблених",
           onclick: (e) => handleUnlove(t, e),
-          style: "color:var(--text-3);",
-          onmouseenter: (e) => { e.currentTarget.style.color = "#f43f5e"; },
-          onmouseleave: (e) => { e.currentTarget.style.color = "var(--text-3)"; },
-        }, h("svg", { class: "i" }, h("use", { href: "#i-trash" })));
+        }, icon("trash"));
 
         return h("div", {
-          class: "grid-track-card", tabindex: 0, role: "button",
+          class: "grid-track-card",
           "data-key": key(t.artist, t.title),
-          onclick: play,
-          onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); play(); } },
+          onclick: (e) => { if (!e.target.closest("a, button")) play(); },
         },
-          h("div", { class: "grid-track-thumb-wrap" },
+          h("button", { type: "button", class: "grid-track-thumb-wrap", "aria-label": `Грати ${t.title}`, onclick: play },
             thumbEl,
             h("div", { class: "grid-track-play-btn" }, icon("play")),
           ),
@@ -170,7 +176,6 @@ export const mountLovedView = (container) => {
             h("span", {}, h("a", {
               class: "artist-link",
               href: artistHref(t.artist),
-              onclick: (e) => e.stopPropagation(),
             }, t.artist)),
           ),
           h("div", { class: "grid-track-bottom" },
@@ -183,36 +188,14 @@ export const mountLovedView = (container) => {
     }
   };
 
-  const renderPagination = () => {
-    if (totalPages <= 1) { paginationEl.replaceChildren(); return; }
-
-    const items = [];
-    const btn = (label, p, disabled = false) => h("button", {
-      class: "btn sm" + (p === page ? " accent" : ""),
-      disabled: disabled || undefined,
-      onclick: () => {
-        if (p !== page) {
-          page = p;
-          loadPage();
-          $("#view-sub")?.scrollTo({ top: 0, behavior: "smooth" });
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }
-      },
-    }, label);
-
-    items.push(btn("←", page - 1, page === 1));
-
-    const start = Math.max(1, page - 2);
-    const end = Math.min(totalPages, page + 2);
-    if (start > 1) { items.push(btn("1", 1)); if (start > 2) items.push(h("span", {}, "…")); }
-    for (let p = start; p <= end; p++) items.push(btn(String(p), p));
-    if (end < totalPages) {
-      if (end < totalPages - 1) items.push(h("span", {}, "…"));
-      items.push(btn(String(totalPages), totalPages));
-    }
-
-    items.push(btn("→", page + 1, page === totalPages));
-    paginationEl.replaceChildren(...items);
+  const updatePagination = () => {
+    const pager = renderPagination(page, totalPages, (p) => `#/loved?page=${p}`, (nextPage) => {
+      page = nextPage;
+      loadPage();
+      $("#view-sub")?.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+    paginationHost.replaceChildren(...(pager ? [pager] : []));
   };
 
   const loadPage = async () => {
@@ -223,11 +206,11 @@ export const mountLovedView = (container) => {
       totalPages = Number(attr.totalPages || 1);
       totalTracks = Number(attr.total || 0);
       tracks = asArray(data.lovedtracks?.track).map(normalizeLoved);
-      syncLovedTracks(tracks);
+      syncLovedTracks(tracks, page === 1 && totalPages === 1);
 
       $("#loved-count") && ($("#loved-count").textContent = `${fmt.format(totalTracks)} треків (сторінка ${page} з ${totalPages})`);
       renderContent();
-      renderPagination();
+      updatePagination();
     } catch (err) {
       contentBox.replaceChildren(h("p", { class: "empty" }, err.message));
       toast(err.message);

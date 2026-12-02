@@ -14,7 +14,13 @@ dialog {
   border-radius: var(--radius);
   box-shadow: var(--shadow-lg);
 }
-dialog::backdrop { background: rgba(0,0,0,.4); backdrop-filter: blur(2px); }
+dialog::backdrop {
+  background: rgba(0,0,0,.4);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+dialog:modal { overscroll-behavior: contain; }
 dialog h3 { margin-bottom: 16px; font-size: 20px; line-height: 28px; font-weight: 600; }
 dialog label { display: block; margin-bottom: 12px; color: var(--text-2); font-size: 13px; }
 dialog input {
